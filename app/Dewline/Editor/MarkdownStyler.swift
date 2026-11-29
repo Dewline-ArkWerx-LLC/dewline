@@ -45,7 +45,8 @@ final class MarkdownStyler: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     private var spacedStyles: [NSParagraphStyle: [CGFloat: NSParagraphStyle]] = [:]
     /// Paragraph styles as a body line that continues them, by style.
     private var continuedStyles: [NSParagraphStyle: NSParagraphStyle] = [:]
-    /// Heading styles whose wrapped lines start past their hanging markers, by style and hang.
+    /// Styles whose wrapped lines start past their markers, a heading's in the margin and a Source list item's, by style
+    /// and hang.
     private var hungStyles: [NSParagraphStyle: [CGFloat: NSParagraphStyle]] = [:]
     private var pending: NSRange?
     /// Where the caret lands after the edit `shouldChangeText` approved, until the storage processes that edit.
@@ -599,6 +600,22 @@ extension MarkdownStyler {
             }
             if !source {
                 ListLayout.style(block, offset: offset, in: styled, text: storage.mutableString, widths: &widths, quoteIndent: [.quote, .callout].contains(block.kind) ? store.inset : 0)
+            } else {
+                // An item's wrapped lines hang at its text: past its indentation, its marker and blank, and a task's box
+                // and the blanks after it.
+                let string = styled.mutableString
+                for item in block.spans where item.kind == .item {
+                    var text = offset + item.content.location
+                    if let box = block.spans.first(where: { if case .taskBox = $0.kind { $0.range.location == item.content.location } else { false } }) {
+                        text = offset + NSMaxRange(box.range)
+                        while text < string.length, [0x20, 0x09].contains(string.character(at: text)) { text += 1 }
+                    }
+                    let line = string.paragraphRange(for: NSRange(location: offset + item.range.location, length: 0))
+                    guard string.paragraphRange(for: NSRange(location: text, length: 0)) == line else { continue }
+                    let style = styled.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle ?? .default
+                    let hang = style.firstLineHeadIndent + width(of: NSRange(location: line.location, length: text - line.location))
+                    styled.addAttribute(.paragraphStyle, value: hung(style, hang), range: line)
+                }
             }
         }
         // A blank line is half a line, outside code, front matter and HTML. It counts toward the space between the
@@ -805,7 +822,8 @@ extension MarkdownStyler {
         return ThemeStore.shared.paragraphStyle(lineHeight: line, before: gap(at: paragraph.location, kind: .paragraph) ?? 0)
     }
 
-    /// `style` with its wrapped lines `hang` in, under a first line that starts `hang` left of the column.
+    /// `style` with its wrapped lines `hang` in: under a heading's first line, which starts `hang` left of the column,
+    /// or under a Source list item's text.
     private func hung(_ style: NSParagraphStyle, _ hang: CGFloat) -> NSParagraphStyle {
         if let hung = hungStyles[style]?[hang] { return hung }
         let hung = style.mutableCopy() as! NSMutableParagraphStyle

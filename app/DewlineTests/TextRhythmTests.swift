@@ -308,8 +308,9 @@ struct TextRhythmTests {
         }
     }
 
-    /// R3: after a paragraph, each level takes its line box and its space above, and half a line below. H5 sets 13 pt
-    /// small caps and H6 italic in ink2, the other levels the heading color; tracking sits on the text, not the markers.
+    /// R3: after a paragraph, each level takes its line box and its space above, and half a line below. H5 sets small
+    /// caps at the body size and H6 italic in ink2, the other levels the heading color; tracking sits on the text, not
+    /// the markers.
     @Test func eachHeadingLevelTakesItsLineAndItsSpace() throws {
         let store = ThemeStore.shared
         try #require(store.bodySize == 16 && store.lineHeight == 1.5, "the defaults")
@@ -346,11 +347,11 @@ struct TextRhythmTests {
                         return glyphs
                     }
                 }
-                let plain = Faces.font(store.bodyFace, size: 13, weight: .semibold)
-                #expect(font.pointSize == 13 && font.familyName == plain.familyName, "H5 is \(font)")
+                let plain = Faces.font(store.bodyFace, size: 16, weight: .semibold)
+                #expect(font.pointSize == 16 && font.familyName == plain.familyName, "H5 is \(font)")
                 let (small, letters) = (glyphs(font), glyphs(plain))
                 #expect(small.count == 4 && zip(small, letters).allSatisfy { $0 != $1 }, "H5 shapes \(small), the plain face \(letters)")
-                #expect(abs(kern - 0.06 * 13) < 0.001, "H5 tracks \(kern)")
+                #expect(abs(kern - 0.06 * 16) < 0.001, "H5 tracks \(kern)")
             case 6:
                 #expect(font.pointSize == 16 && font.fontDescriptor.symbolicTraits.contains(.italic), "H6 is \(font)")
             default:

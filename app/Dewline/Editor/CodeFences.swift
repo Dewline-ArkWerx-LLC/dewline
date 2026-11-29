@@ -1,8 +1,8 @@
 import AppKit
 
-/// Fenced code in Live: the block sits in a `codeBackground` well, as wide as the column or its widest line, from the
-/// column's edge to the container's and then into the left margin up to the container's bleed, and its fence lines are
-/// the well's top and bottom padding, their text hidden while the selection is off them. A folded block keeps its
+/// Fenced code in Live: the block sits in a `codeBackground` well from the column's edge, as wide as the column, or as
+/// the room to the container's edge when its widest line is wider, where longer lines wrap, and its fence lines are the
+/// well's top and bottom padding, their text hidden while the selection is off them. A folded block keeps its
 /// fences. A Mermaid block is `RenderedBlocks`'.
 @MainActor
 final class CodeFences {
@@ -169,20 +169,17 @@ extension EditorTextView {
     /// The well of `code` from the line at `top` to the one at `bottom`, as the container lays it out.
     func codeWell(_ code: CodeWell, top: NSRect, bottom: NSRect) -> NSRect {
         let padding = textContainer?.lineFragmentPadding ?? 0
-        let well = (textContainer as? MeasureContainer)?.well(code) ?? (shift: 0, width: (textContainer?.column ?? 0) - 2 * padding)
-        return NSRect(x: textContainerOrigin.x + padding - well.shift, y: top.minY, width: well.width, height: bottom.maxY - top.minY)
+        let width = (textContainer as? MeasureContainer)?.well(code) ?? (textContainer?.column ?? 0) - 2 * padding
+        return NSRect(x: textContainerOrigin.x + padding, y: top.minY, width: width, height: bottom.maxY - top.minY)
     }
 }
 
 extension MeasureContainer {
-    /// How far left of the column the well of `code` starts, and how wide it is: as wide as the column when its widest
-    /// line fits, else as that line from the column's edge; a well wider than the room right of that edge ends at the
-    /// container's and starts left of the column by the excess, up to `bleed`, where longer lines wrap.
-    func well(_ code: CodeWell) -> (shift: CGFloat, width: CGFloat) {
+    /// How wide the well of `code` is from the column's edge: the column when its widest line fits, else the room to the
+    /// container's edge, where longer lines wrap.
+    func well(_ code: CodeWell) -> CGFloat {
         let column = self.column - 2 * lineFragmentPadding
-        let room = size.width - 2 * lineFragmentPadding
-        let width = min(max(column, code.width), room + bleed)
-        return (max(width - room, 0), width)
+        return code.width <= column ? column : size.width - 2 * lineFragmentPadding
     }
 }
 

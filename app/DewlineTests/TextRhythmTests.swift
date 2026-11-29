@@ -309,8 +309,9 @@ struct TextRhythmTests {
     }
 
     /// R3: after a paragraph, each level takes its line box and its space above, and below it half a line for H1 to H3
-    /// and a quarter line for H4 to H6, so a heading block stays on the half-line grid. H5 sets small caps at the body
-    /// size and H6 italic in ink2, the other levels the heading color; tracking sits on the text, not the markers.
+    /// and a quarter line for H4 to H6, so a heading block stays on the half-line grid. A blank line under the heading
+    /// keeps its half line, so the text then sits 12 below every level. H5 sets small caps at the body size and H6
+    /// italic in ink2, the other levels the heading color; tracking sits on the text, not the markers.
     @Test func eachHeadingLevelTakesItsLineAndItsSpace() throws {
         let store = ThemeStore.shared
         try #require(store.bodySize == 16 && store.lineHeight == 1.5, "the defaults")
@@ -330,8 +331,13 @@ struct TextRhythmTests {
             let next = try editor.line(at: (text as NSString).range(of: "Text.", options: .backwards).location)
             #expect(abs(line.height - boxes[level - 1]) <= 0.5, "H\(level): its line is \(line.height) pt")
             #expect(abs(line.minY - previous.maxY - above[level - 1]) <= 0.5, "H\(level): \(line.minY - previous.maxY) pt above it")
-            #expect(abs(next.minY - line.maxY - below[level - 1]) <= 0.5, "H\(level): \(next.minY - line.maxY) pt below it")
-            print("R3 H\(level): line \(line.height), above \(line.minY - previous.maxY), below \(next.minY - line.maxY)")
+            #expect(abs(next.minY - line.maxY - 12) <= 0.5, "H\(level): \(next.minY - line.maxY) pt below it over a blank line")
+            let tight = try Rhythm("Text.\n\n\(markers)Head\nText.")
+            defer { tight.close() }
+            let heading = try tight.line(at: content)
+            let under = try tight.line(at: tight.at("Head\nText.") + 5)
+            #expect(abs(under.minY - heading.maxY - below[level - 1]) <= 0.5, "H\(level): \(under.minY - heading.maxY) pt below it")
+            print("R3 H\(level): line \(line.height), above \(line.minY - previous.maxY), below \(under.minY - heading.maxY), over a blank line \(next.minY - line.maxY)")
             let color = storage.attribute(.foregroundColor, at: content, effectiveRange: nil) as? NSColor
             #expect(color == store.color(level == 6 ? .ink2 : .heading), "H\(level) in \(String(describing: color))")
             let kern = store.heading(level).kern

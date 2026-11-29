@@ -147,7 +147,10 @@ final class CodeHighlights {
     }
 
     private func request(_ entry: Entry) {
-        guard let highlighter = Self.highlighter else { return }
+        guard let highlighter = Self.highlighter else {
+            assertionFailure("The bundle has no Syntaxes.packdump")
+            return
+        }
         let (id, language, text) = (entry.id, entry.language, entry.text)
         Self.wanted.withLock { $0[id] = text }
         queue.async { [weak self] in
@@ -161,16 +164,19 @@ final class CodeHighlights {
     private func install(_ spans: [CodeSpan], for id: UInt64, text: String) {
         guard let index = entries.firstIndex(where: { $0.id == id && $0.text == text }) else { return }
         entries[index].spans = spans
-        guard let layout = textView?.textLayoutManager, let content = layout.textContentManager,
+        guard let textView, let layout = textView.textLayoutManager, let content = layout.textContentManager,
             let range = textRange(entries[index].range, in: content)
         else { return }
         layout.invalidateRenderingAttributes(for: range)
-        // Invalidating waits for each line's next draw, which lines already on screen may not get; color those now.
+        // Invalidating waits for each line's next draw, which lines already on screen may not get; color those now and
+        // mark them for display, which nothing else asks for in a window in the background.
         // Only those: enumerating the rest would make a layout fragment for every line of code in the document.
         guard let shown = layout.textViewportLayoutController.viewportRange?.intersection(range) else { return }
+        let origin = textView.textContainerOrigin
         layout.enumerateTextLayoutFragments(from: shown.location) { fragment in
             guard fragment.rangeInElement.location.compare(shown.endLocation) == .orderedAscending else { return false }
             validate(layout, fragment)
+            textView.setNeedsDisplay(fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y))
             return true
         }
     }

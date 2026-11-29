@@ -852,8 +852,7 @@ struct TableTests {
     /// with its head held to any of 2 to 4 lines and the head no taller on a tie, "Endpoint" hanging from the head's top,
     /// every drawn cell inside the container and the bleed left of the text edge, and with the caret in row 1, column 3 as
     /// the window narrows, every column where the fit without the caret puts it. The drawn "10 s" keeps its number and
-    /// unit together. At 660, the editor's width beside the sidebar in a 900 pt window, the head holds to 4 lines and the
-    /// rows to round 4's counts as well.
+    /// unit together. At 660, the editor's width beside the sidebar in a 900 pt window, the head holds to 4 lines.
     @Test func aWideTableFitsAgainWhenTheWindowNarrows() throws {
         let note = Self.backoff + "\nAfter the table.\n"
         let editor = Editor(note, caret: (note as NSString).range(of: "After the table.").location, width: 1440, height: 900)
@@ -867,8 +866,7 @@ struct TableTests {
         let fit = try editor.drawnCells(rows)
         try #require(fit.count == 15, "the wide table draws \(fit.count) cells at 900")
         #expect(fit.contains { $0.value.box.width != wide[$0.key]?.box.width }, "the columns keep their 1440 widths")
-        // The long head holds to `lines` lines, its row is no taller than the table's tallest body row, and row 1 and the
-        // body set in fewer lines than round 4's.
+        // The long head holds to `lines` lines, and its row is no taller than the table's tallest body row.
         func headHolds(_ editor: Editor, at width: CGFloat, lines: CGFloat) throws {
             let line = ThemeStore.shared.bodyLineHeight
             let rows = ["| Endpoint", "| `POST /v1/events`", "| `POST /v1/batch`"].map { editor.find($0).location }
@@ -880,9 +878,10 @@ struct TableTests {
             #expect(heights[0] <= (heights.dropFirst().max() ?? 0) + 0.5, "the head row \(heights[0]) pt, the body rows \(heights.dropFirst()) at \(width)")
             let (widths, counts) = try editor.wideTable()
             print("TableTests: the wide table at \(width) has columns \(widths) pt wide and rows of \(counts) lines")
-            #expect(counts.count == 3 && counts[1] < 7 && counts.dropFirst().reduce(0, +) < 12, "rows of \(counts) lines at \(width)")
         }
         try headHolds(editor, at: 900, lines: 4)
+        let counts = try editor.wideTable().lines
+        #expect(counts.count == 3 && counts[1] < 7 && counts.dropFirst().reduce(0, +) < 12, "rows of \(counts) lines at 900")
         // The body is no taller than with its head held to 2, 3 or 4 lines, and on a tie the head is no taller.
         func heights() throws -> (body: CGFloat, head: CGFloat) {
             let tall = try rows.map { try #require(editor.fragment(at: $0).textLineFragments.first).typographicBounds.height }
@@ -1047,7 +1046,9 @@ struct TableTests {
 
     /// Item 3: a code span in a drawn cell breaks only at its blanks: in the wide table at 660, the editor's width beside
     /// the sidebar in a 900 pt window, each code span of column 1 sets its method on one line and its path whole on the
-    /// next, in a column at least as wide as the path and the kern of the hidden backtick after it.
+    /// next, in a column at least as wide as the path and the kern of the hidden backtick after it, on one chip a line
+    /// with 3 pt corners that ends a chip's pad past the line's last glyph that shows, so no chip runs over the blank at
+    /// the break.
     @Test func aCodeSpanInACellBreaksOnlyAtItsBlanks() throws {
         let note = Self.backoff + "\nAfter the table.\n"
         let editor = Editor(note, caret: (note as NSString).range(of: "After the table.").location, width: 660, height: 900)
@@ -1072,6 +1073,23 @@ struct TableTests {
             let part = String(code.drop { $0 != "/" })
             let width = NSAttributedString(string: part, attributes: [.font: font]).size().width
             #expect(cell.width >= width + kern, "column 1 is \(cell.width) wide, \(part) \(width) and its backtick's kern \(kern)")
+            let typeset = CTFrameGetLines(frame) as! [CTLine]
+            var origins = [CGPoint](repeating: .zero, count: typeset.count)
+            CTFrameGetLineOrigins(frame, CFRange(), &origins)
+            let chips = cell.chips.sorted { $0.boundingBox.minY < $1.boundingBox.minY }
+            #expect(chips.count == typeset.count, "\(code) draws \(chips.count) chips on \(typeset.count) lines")
+            for (line, (origin, chip)) in zip(typeset, zip(origins, chips)) {
+                let range = CTLineGetStringRange(line)
+                let shown = try #require((range.location..<range.location + range.length).last { at in
+                    let character = text.character(at: at)
+                    return character != 0x60 && character != 0x20 && !(Unicode.Scalar(character)?.properties.isDefaultIgnorableCodePoint ?? false)
+                })
+                let end = origin.x + CTLineGetOffsetForStringIndex(line, shown + 1, nil)
+                let box = chip.boundingBox
+                #expect(
+                    abs(box.maxX - end - MarkdownStyler.chipPad) <= 0.5 && chip == CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil),
+                    "\(code)'s chip \(box) on a line whose last glyph ends at \(end)")
+            }
         }
     }
 

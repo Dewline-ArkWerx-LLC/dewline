@@ -9,7 +9,7 @@ import Synchronization
 final class CodeHighlights {
     weak var textView: EditorTextView?
 
-    private struct Entry {
+    struct Entry {
         let id: UInt64
         /// The code between the fences.
         var range: NSRange
@@ -21,7 +21,9 @@ final class CodeHighlights {
     }
 
     /// In text order.
-    private var entries: [Entry] = []
+    private(set) var entries: [Entry] = []
+    /// The layout fragments colored since the spans last arrived.
+    private let colored = NSHashTable<NSTextLayoutFragment>.weakObjects()
     private static var lastID: UInt64 = 0
     /// One worker for the app.
     private nonisolated static let highlighter = Bundle.main.url(forResource: "Syntaxes", withExtension: "packdump").map(CodeHighlighter.init)
@@ -164,20 +166,33 @@ final class CodeHighlights {
     private func install(_ spans: [CodeSpan], for id: UInt64, text: String) {
         guard let index = entries.firstIndex(where: { $0.id == id && $0.text == text }) else { return }
         entries[index].spans = spans
-        guard let textView, let layout = textView.textLayoutManager, let content = layout.textContentManager,
-            let range = textRange(entries[index].range, in: content)
-        else { return }
+        guard let layout = textView?.textLayoutManager, let content = layout.textContentManager, let range = textRange(entries[index].range, in: content) else { return }
         layout.invalidateRenderingAttributes(for: range)
-        // Invalidating waits for each line's next draw, which lines already on screen may not get; color those now and
-        // mark them for display, which nothing else asks for in a window in the background.
-        // Only those: enumerating the rest would make a layout fragment for every line of code in the document.
-        guard let shown = layout.textViewportLayoutController.viewportRange?.intersection(range) else { return }
+        // Invalidating waits for each line's next draw, which lines already on screen may not get.
+        colored.removeAllObjects()
+        validateViewport()
+    }
+
+    /// Colors the code lines in the viewport not colored since their spans arrived and marks them for display, which
+    /// nothing else asks for in a window in the background. Only those: enumerating the rest would make a layout
+    /// fragment for every line of code in the document.
+    func validateViewport() {
+        guard !entries.isEmpty, let textView, let layout = textView.textLayoutManager, let content = layout.textContentManager,
+            let viewport = layout.textViewportLayoutController.viewportRange
+        else { return }
+        let start = content.offset(from: content.documentRange.location, to: viewport.location)
+        let visible = NSRange(location: start, length: content.offset(from: viewport.location, to: viewport.endLocation))
         let origin = textView.textContainerOrigin
-        layout.enumerateTextLayoutFragments(from: shown.location) { fragment in
-            guard fragment.rangeInElement.location.compare(shown.endLocation) == .orderedAscending else { return false }
-            validate(layout, fragment)
-            textView.setNeedsDisplay(fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y))
-            return true
+        for entry in entries where !entry.spans.isEmpty {
+            guard let shown = textRange(NSIntersectionRange(entry.range, visible), in: content), !shown.isEmpty else { continue }
+            layout.enumerateTextLayoutFragments(from: shown.location) { fragment in
+                guard fragment.rangeInElement.location.compare(shown.endLocation) == .orderedAscending else { return false }
+                guard !colored.contains(fragment) else { return true }
+                colored.add(fragment)
+                validate(layout, fragment)
+                textView.setNeedsDisplay(fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y))
+                return true
+            }
         }
     }
 

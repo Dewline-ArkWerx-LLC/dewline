@@ -51,6 +51,17 @@ private struct Editor {
         view.convert(window.convertFromScreen(rect(index, 0)), from: nil)
     }
 
+    /// The characters of each line the paragraph holding `index` lays out.
+    func lines(of index: Int) throws -> [NSRange] {
+        let layout = try #require(view.textLayoutManager)
+        let content = try #require(layout.textContentManager)
+        let location = try #require(content.location(content.documentRange.location, offsetBy: index))
+        layout.ensureLayout(for: NSTextRange(location: location))
+        let fragment = try #require(layout.textLayoutFragment(for: location))
+        let start = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+        return fragment.textLineFragments.map { NSRange(location: start + $0.characterRange.location, length: $0.characterRange.length) }
+    }
+
     /// Where the anchor's baseline sits below the top of the visible rect, checked against its line box.
     func position(of anchor: Int) throws -> CGFloat {
         let baseline = try #require(view.baseline(at: anchor))
@@ -256,6 +267,32 @@ struct SourceModeTests {
                 #expect(abs(prose - now) <= editor.pixel, "toggle \(toggle), line at \(index): baseline \(prose) pt below the top in Live, \(now) pt after")
             }
         }
+        editor.expectTextKitUnchanged()
+    }
+
+    /// A wrapped list item's later lines start under its text, past its indentation, marker and blank and a task's
+    /// box; a plain paragraph's start at the line's start.
+    @Test func wrappedListLinesHangAtTheItemText() throws {
+        let words = String(repeating: " the worker restarts and reads next_attempt_at", count: 2)
+        let text = "- Bullet\(words)\n1. Ordered\(words)\n   - [ ] Task\(words)\n\nPlain\(words)\n"
+        let editor = Editor(text, caret: 0)
+        let view = editor.view
+        view.toggleSource(nil)
+        editor.display()
+        #expect(view.styler.showsSource)
+        let string = text as NSString
+        for first in ["Bullet", "Ordered", "Task"] {
+            let at = string.range(of: first).location
+            let lines = try editor.lines(of: at)
+            try #require(lines.count >= 2, "\(first): \(lines.count) line")
+            let (hang, start) = (editor.rect(lines[1].location, 1).minX, editor.rect(at, 1).minX)
+            #expect(abs(hang - start) <= 0.5, "\(first): line 2 starts at \(hang), the item's text at \(start)")
+        }
+        let plain = string.range(of: "Plain").location
+        let lines = try editor.lines(of: plain)
+        try #require(lines.count >= 2, "the paragraph: \(lines.count) line")
+        let (wrapped, start) = (editor.rect(lines[1].location, 1).minX, editor.rect(plain, 1).minX)
+        #expect(abs(wrapped - start) <= 0.5, "the paragraph's line 2 starts at \(wrapped), its first at \(start)")
         editor.expectTextKitUnchanged()
     }
 

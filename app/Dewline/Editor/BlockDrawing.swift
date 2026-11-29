@@ -41,10 +41,11 @@ final class BlockLine: NSObject {
 }
 
 /// A table line's rules, in points from its first column's start: the delimiter line's runs across the columns under the
-/// head (`across`) unless the caret shows its source, and a body row's hairline sits in the space above it. A line whose
-/// source starts with a pipe hangs that pipe `hang` left of the column. A table wider than the text column starts
-/// `shift` left of it. A row too wide for the text draws its cells, wrapped in their columns, but the caret's: its
-/// text is `live`, laid out in its column, and the row draws its pipes.
+/// head (`across`) unless the caret shows its source, a body row's hairline sits in the space above it, and the last
+/// body row's (`closes`) under it too. A line whose source starts with a pipe hangs that pipe `hang` left of the
+/// column. A table wider than the room right of the text edge starts `shift` left of it. A row too wide for the text
+/// draws its cells, wrapped in their columns, but the caret's: its text is `live`, laid out in its column, and the row
+/// draws its pipes.
 struct TableRule: Equatable {
     enum Kind {
         case head, delimiter, body
@@ -61,6 +62,7 @@ struct TableRule: Equatable {
     var pipes: [TableCell] = []
     /// The caret's cell's text, from the paragraph's start.
     var live: NSRange?
+    var closes = false
 }
 
 /// A cell drawn at `x`, `top` below its row's first line top, wrapped to `width`, all in points from its row's first
@@ -80,8 +82,9 @@ struct TaskMark: Equatable {
     let label: String
     /// The open box's edge.
     let stroke: NSColor
-    /// The done box's fill, under a white check.
+    /// The done box's fill, under a check in `mark`.
     let check: NSColor
+    let mark: NSColor
 }
 
 extension NSAttributedString.Key {
@@ -133,10 +136,7 @@ final class BlockFragment: NSTextLayoutFragment {
         switch line.role {
         case .picture(let picture, _): CGRect(origin: CGPoint(x: picture.x(in: column), y: lineTop), size: picture.size)
         case .collapsed: .zero
-        case .table(let rule):
-            super.renderingSurfaceBounds.union(CGRect(
-                x: min(textStart, tableStart, 0), y: -1, width: tableStart + rule.width + 1 - min(textStart, tableStart, 0), height: layoutFragmentFrame.height + 2
-            )).union(rule.pipes.reduce(.null) { $0.union(frame(of: $1)) })
+        case .table(let rule): tableSurface(rule)
         case .task: super.renderingSurfaceBounds
         case .summary(let line): CGRect(origin: .zero, size: CGSize(width: line.size().width + 16, height: layoutFragmentFrame.height))
         case .error:
@@ -145,6 +145,16 @@ final class BlockFragment: NSTextLayoutFragment {
                 x: 0, y: textBottom, width: column, height: BlockLine.errorHeight
             ))
         }
+    }
+
+    /// A table line's text and pipes, and its rules, which run a chip's pad past the columns, the closing one a quarter
+    /// line below the row.
+    private func tableSurface(_ rule: TableRule) -> CGRect {
+        let (pad, quarter) = MainActor.assumeIsolated { (MarkdownStyler.chipPad, ThemeStore.shared.bodyLineHeight / 4) }
+        let left = min(textStart, tableStart - pad, 0)
+        return super.renderingSurfaceBounds.union(CGRect(
+            x: left, y: -1, width: tableStart + rule.width + pad + 1 - left, height: layoutFragmentFrame.height + (rule.closes ? quarter : 0) + 2
+        )).union(rule.pipes.reduce(.null) { $0.union(frame(of: $1)) })
     }
 
     override func draw(at point: CGPoint, in context: CGContext) {
@@ -202,17 +212,20 @@ final class BlockFragment: NSTextLayoutFragment {
             super.draw(at: point, in: context)
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-            let left = point.x + tableStart
+            // The rules run a chip's pad past the columns, over the ground of a code chip at a cell's edge.
+            let (pad, quarter) = MainActor.assumeIsolated { (MarkdownStyler.chipPad, ThemeStore.shared.bodyLineHeight / 4) }
+            let (left, width) = (point.x + tableStart - pad, rule.width + 2 * pad)
             if rule.across {
                 rule.color.setFill()
                 let middle = ((textLineFragments.first?.typographicBounds.height ?? layoutFragmentFrame.height) / 2).rounded()
-                NSRect(x: left, y: point.y + lineTop + middle - 0.5, width: rule.width, height: 1).fill()
+                NSRect(x: left, y: point.y + lineTop + middle - 0.5, width: width, height: 1).fill()
             }
-            // One device pixel at the middle of the space above a body row.
-            if rule.kind == .body, lineTop > 0 {
-                let pixel = 1 / max(abs(context.convertToDeviceSpace(CGSize(width: 1, height: 1)).width), 1)
-                rule.color.withAlphaComponent(0.6).setFill()
-                NSRect(x: left, y: ((point.y + lineTop / 2) / pixel).rounded(.down) * pixel, width: rule.width, height: pixel).fill()
+            // One device pixel at the middle of the space above a body row, and a quarter line below the last.
+            let pixel = 1 / max(abs(context.convertToDeviceSpace(CGSize(width: 1, height: 1)).width), 1)
+            let hairlines = (rule.kind == .body && lineTop > 0 ? [point.y + lineTop / 2] : []) + (rule.closes ? [point.y + layoutFragmentFrame.height + quarter] : [])
+            rule.color.withAlphaComponent(0.6).setFill()
+            for y in hairlines {
+                NSRect(x: left, y: (y / pixel).rounded(.down) * pixel, width: width, height: pixel).fill()
             }
             for cell in rule.cells + rule.pipes {
                 cell.text.draw(with: frame(of: cell).offsetBy(dx: point.x, dy: point.y), options: .usesLineFragmentOrigin)
@@ -234,7 +247,7 @@ final class BlockFragment: NSTextLayoutFragment {
                 mark.lineWidth = 1.75
                 mark.lineCapStyle = .round
                 mark.lineJoinStyle = .round
-                NSColor.white.setStroke()
+                task.mark.setStroke()
                 mark.stroke()
             } else {
                 let outline = NSBezierPath(roundedRect: box.insetBy(dx: 0.75, dy: 0.75), xRadius: radius, yRadius: radius)
@@ -273,14 +286,14 @@ final class BlockFragment: NSTextLayoutFragment {
         return CGRect(x: tableStart + cell.x, y: top, width: cell.width, height: layoutFragmentFrame.height - top)
     }
 
-    /// A task's box, in this fragment's coordinates: a 0.875 em square centered 0.75 em left of the item's text, on the
+    /// A task's box, in this fragment's coordinates: a 0.75 em square centered 0.75 em left of the item's text, on the
     /// first line's x-height middle, where a sibling bullet sits.
     var taskBoxRect: CGRect? {
         guard case .task = line.role, let text = textLineFragments.first,
             let style = text.attributedString.attribute(.paragraphStyle, at: text.characterRange.location, effectiveRange: nil) as? NSParagraphStyle
         else { return nil }
         let (size, xHeight) = MainActor.assumeIsolated { (ThemeStore.shared.bodyFont.pointSize, ThemeStore.shared.bodyFont.xHeight) }
-        let side = (0.875 * size).rounded()
+        let side = (0.75 * size).rounded()
         let bounds = text.typographicBounds
         // The paragraph's first character starts at its first line's head indent.
         let x = textStart - style.firstLineHeadIndent + style.headIndent - (0.75 * size).rounded()

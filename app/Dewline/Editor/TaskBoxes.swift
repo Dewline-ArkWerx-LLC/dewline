@@ -66,7 +66,7 @@ final class TaskBoxes {
                 styled.addAttribute(.foregroundColor, value: NSColor.clear, range: NSRange(location: run.location, length: start - run.location))
                 let mark = TaskMark(
                     at: local.range.location - paragraph.location, checked: checked, label: text.substring(with: label).trimmingCharacters(in: .whitespaces),
-                    stroke: store.color(.ink3), check: store.color(.signal)
+                    stroke: store.color(.ink3), check: store.color(.signal), mark: store.color(.paper)
                 )
                 styled.addAttribute(.dewlineBlock, value: BlockLine(.task(mark)), range: paragraph)
             }

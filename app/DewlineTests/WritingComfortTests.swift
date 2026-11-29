@@ -527,6 +527,26 @@ struct WritingModeTests {
         #expect(editor.view.textStorage!.isEqual(to: colors))
         editor.view.focusMode = false
         #expect(dimmed(editor.view).isEmpty)
+        // A paragraph that scrolls into view takes the dim, and a dimmed one scrolled out of the viewport and back keeps it.
+        let long = (1...200).map { "Paragraph \($0) of the note." }.joined(separator: "\n\n") + "\n"
+        let scrolled = Editor(long, caret: 0)
+        let view = scrolled.view
+        let layout = view.textLayoutManager!
+        let content = layout.textContentManager!
+        let (second, last) = ((long as NSString).range(of: "Paragraph 2 of the note."), (long as NSString).range(of: "Paragraph 200 of the note."))
+        func isDimmed(_ range: NSRange) -> Bool {
+            dimmed(view).contains { NSIntersectionRange($0, range) == range }
+        }
+        view.focusMode = true
+        #expect(isDimmed(second))
+        view.scrollRangeToVisible(last)
+        layout.textViewportLayoutController.layoutViewport()
+        let viewport = layout.textViewportLayoutController.viewportRange!
+        #expect(content.offset(from: content.documentRange.location, to: viewport.location) > NSMaxRange(second), "the viewport still holds paragraph 2")
+        #expect(isDimmed(last))
+        view.scrollRangeToVisible(second)
+        layout.textViewportLayoutController.layoutViewport()
+        #expect(isDimmed(second))
     }
 
     @Test func aNoteLaysOutItsViewportOnLoadAndAsItsWindowShows() throws {

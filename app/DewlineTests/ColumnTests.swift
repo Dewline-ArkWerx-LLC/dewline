@@ -155,7 +155,8 @@ struct ColumnTests {
     }
 
     /// Item 1: a note open in a window in the background draws its page after the window's first resize, which changes
-    /// only the height and so fits no table again, and after each change of width, which fits each table once.
+    /// only the height and so fits no table again, and after each change of width, which fits each table once. In Source
+    /// mode a change of width fits no table and draws the page too.
     @Test func aHeightOnlyResizeDrawsThePage() async throws {
         let window = try Window(Self.torture)
         defer { window.close() }
@@ -165,13 +166,21 @@ struct ColumnTests {
         await waitForMain { !view.styler.hasUnstyledText }
         let layout = try #require(view.textLayoutManager)
         layout.textViewportLayoutController.layoutViewport()
-        let drawn = try Self.ink(in: view.visibleRect, of: view)
+        var drawn = try Self.ink(in: view.visibleRect, of: view)
         try #require(drawn > 0, "no ink at 1440 x 900")
-        for size in [NSSize(width: 1440, height: 942), NSSize(width: 900, height: 942), NSSize(width: 1440, height: 942)] {
+        for (size, source) in [(NSSize(width: 1440, height: 942), false), (NSSize(width: 900, height: 942), false), (NSSize(width: 1440, height: 942), false), (NSSize(width: 900, height: 942), true)] {
+            if source, !view.styler.showsSource {
+                // Option-Command-U.
+                view.styler.toggleSource(restyling: NSRange(location: 0, length: view.textStorage!.length))
+                await waitForMain { !view.styler.hasUnstyledText }
+                layout.textViewportLayoutController.layoutViewport()
+                drawn = try Self.ink(in: view.visibleRect, of: view)
+                try #require(drawn > 0, "no ink in Source mode at \(frame.frame.size)")
+            }
             let (restyles, width) = (view.styler.restyles, frame.frame.width)
             frame.setFrame(NSRect(origin: frame.frame.origin, size: size), display: false)
-            let tables = size.width == width ? 0 : view.styler.tables.ranges.count
-            #expect(view.styler.restyles - restyles == tables, "\(view.styler.restyles - restyles) restyles from \(width) wide to \(size)")
+            let tables = size.width == width || source ? 0 : view.styler.tables.ranges.count
+            #expect(view.styler.restyles - restyles == tables, "\(view.styler.restyles - restyles) restyles from \(width) wide to \(size), Source \(source)")
             await waitForMain()
             let shown = view.visibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
             var laidOut = NSRect.null
@@ -182,9 +191,9 @@ struct ColumnTests {
                     return true
                 }
             }
-            #expect(laidOut.minY <= max(shown.minY, 0) + 0.5 && laidOut.maxY >= shown.maxY - 0.5, "the viewport lays out \(laidOut), the view shows \(shown) at \(size)")
+            #expect(laidOut.minY <= max(shown.minY, 0) + 0.5 && laidOut.maxY >= shown.maxY - 0.5, "the viewport lays out \(laidOut), the view shows \(shown) at \(size), Source \(source)")
             let ink = try Self.ink(in: view.visibleRect, of: view)
-            #expect(ink >= drawn / 2, "\(ink) ink pixels at \(size), \(drawn) at 1440 x 900")
+            #expect(ink >= drawn / 2, "\(ink) ink pixels at \(size), Source \(source), \(drawn) before")
         }
     }
 

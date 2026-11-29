@@ -749,9 +749,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // the probe below would land in that stale geometry.
         textView.textLayoutManager?.textViewportLayoutController.layoutViewport()
         let visible = textView.visibleRect
-        // TextKit 2 answers a point in the top inset with an index near the end of the text, so the probe stays below it.
+        // TextKit 2 answers a point in the top inset with an index near the end of the text, so the probe stays below it,
+        // and left of a heading's markers, which hang in the margin.
         let top = textView.characterIndexForInsertion(
-            at: NSPoint(x: textView.textContainerOrigin.x + 4, y: max(visible.minY + scrollView.contentInsets.top + 8, textView.textContainerOrigin.y)))
+            at: NSPoint(x: visible.minX, y: max(visible.minY + scrollView.contentInsets.top + 8, textView.textContainerOrigin.y)))
         let baseline = textView.baseline(at: top)
         return Place(caret: textView.selectedRange().location, top: baseline == nil ? 0 : top, offset: visible.minY - (baseline ?? visible.minY))
     }

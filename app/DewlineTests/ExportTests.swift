@@ -67,8 +67,9 @@ struct ExportTests {
         #expect(css[media.upperBound...].contains("--paper: \(hex(dark))"))
     }
 
-    /// E1: the page's stylesheet spaces headings, list items, tables and table rows in the editor's lines at the current
-    /// Text size and Line height, and rules tables as the editor does.
+    /// E1: the page's stylesheet spaces headings, list items, tables, table rows and the block after code in the editor's
+    /// lines at the current Text size and Line height, rules tables and hangs their cells from the top as the editor does,
+    /// and sets footnote definitions at the editor's size.
     @Test func stylesheetFollowsTheEditorsRhythm() async throws {
         let folder = try folder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -94,6 +95,14 @@ struct ExportTests {
             #expect(try rule("li + li").contains("margin-top: calc(var(--L) / 6)"))
             #expect(try rule("table").contains("margin: calc(var(--L) / 2) 0 var(--L);"))
             #expect(try rule("table + table").contains("margin-top: var(--L);"))
+            for level in 1...6 {
+                #expect(try rule("h\(level)").contains(" 0 calc(var(--L) / \(level < 4 ? 2 : 4));"), "h\(level) at \(points)/\(height)")
+            }
+            let small = try #require(try rule("h4").firstMatch(of: /margin: ([\d.]+)px/)?.1)
+            #expect(Double(small) == 1.25 * line, "h4 at \(points)/\(height)")
+            #expect(try rule("pre").contains("margin: 0 0 calc(var(--L) * 0.75);"))
+            #expect(try rule("th, td").contains("vertical-align: top;"))
+            #expect(try rule(".footnote-definition").contains("font-size: 0.875em;"))
         }
     }
 

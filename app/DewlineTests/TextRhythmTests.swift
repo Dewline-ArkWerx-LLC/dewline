@@ -308,14 +308,15 @@ struct TextRhythmTests {
         }
     }
 
-    /// R3: after a paragraph, each level takes its line box and its space above, and half a line below. H5 sets small
-    /// caps at the body size and H6 italic in ink2, the other levels the heading color; tracking sits on the text, not
-    /// the markers.
+    /// R3: after a paragraph, each level takes its line box and its space above, and below it half a line for H1 to H3
+    /// and a quarter line for H4 to H6, so a heading block stays on the half-line grid. H5 sets small caps at the body
+    /// size and H6 italic in ink2, the other levels the heading color; tracking sits on the text, not the markers.
     @Test func eachHeadingLevelTakesItsLineAndItsSpace() throws {
         let store = ThemeStore.shared
         try #require(store.bodySize == 16 && store.lineHeight == 1.5, "the defaults")
         let boxes: [CGFloat] = [36, 30, 24, 24, 24, 24]
-        let above: [CGFloat] = [48, 42, 36, 24, 24, 24]
+        let above: [CGFloat] = [48, 42, 36, 30, 30, 30]
+        let below: [CGFloat] = [12, 12, 12, 6, 6, 6]
         for level in 1...6 {
             let markers = String(repeating: "#", count: level) + " "
             let text = "Text.\n\n\(markers)Head\n\nText."
@@ -329,7 +330,8 @@ struct TextRhythmTests {
             let next = try editor.line(at: (text as NSString).range(of: "Text.", options: .backwards).location)
             #expect(abs(line.height - boxes[level - 1]) <= 0.5, "H\(level): its line is \(line.height) pt")
             #expect(abs(line.minY - previous.maxY - above[level - 1]) <= 0.5, "H\(level): \(line.minY - previous.maxY) pt above it")
-            #expect(abs(next.minY - line.maxY - 12) <= 0.5, "H\(level): \(next.minY - line.maxY) pt below it")
+            #expect(abs(next.minY - line.maxY - below[level - 1]) <= 0.5, "H\(level): \(next.minY - line.maxY) pt below it")
+            print("R3 H\(level): line \(line.height), above \(line.minY - previous.maxY), below \(next.minY - line.maxY)")
             let color = storage.attribute(.foregroundColor, at: content, effectiveRange: nil) as? NSColor
             #expect(color == store.color(level == 6 ? .ink2 : .heading), "H\(level) in \(String(describing: color))")
             let kern = store.heading(level).kern
@@ -361,17 +363,17 @@ struct TextRhythmTests {
     }
 
     /// R3b: a heading right under a heading sits 18 pt below it, with a blank line between them or none, and the text
-    /// under the second 12 pt below that.
+    /// under the second its space below: 12 under H3, 6 under H6.
     @Test func aHeadingUnderAHeadingSitsCloseToIt() throws {
         try #require(ThemeStore.shared.bodySize == 16 && ThemeStore.shared.lineHeight == 1.5, "the defaults")
-        for (text, second) in [("## A\n### B\nText", "### B"), ("##### A\n\n###### B\nText", "###### B")] {
+        for (text, second, below) in [("## A\n### B\nText", "### B", 12.0), ("##### A\n\n###### B\nText", "###### B", 6.0)] {
             let editor = try Rhythm(text)
             defer { editor.close() }
             let first = try editor.line(at: editor.at("A"))
             let under = try editor.line(at: editor.at(second) + second.utf16.count - 1)
             let body = try editor.line(at: editor.at("Text"))
             #expect(abs(under.minY - first.maxY - 18) <= 0.5, "\(text.debugDescription): \(under.minY - first.maxY) pt between the headings")
-            #expect(abs(body.minY - under.maxY - 12) <= 0.5, "\(text.debugDescription): \(body.minY - under.maxY) pt under the second")
+            #expect(abs(body.minY - under.maxY - below) <= 0.5, "\(text.debugDescription): \(body.minY - under.maxY) pt under the second")
         }
     }
 
@@ -573,6 +575,25 @@ struct TextRhythmTests {
             defer { editor.close() }
             let (top, bottom) = try (editor.line(at: editor.at(above)), editor.line(at: editor.at(below)))
             #expect(abs(bottom.minY - top.maxY - gap) <= 0.5, "\(text.debugDescription): \(bottom.minY - top.maxY) pt from \(above) to \(below)")
+        }
+    }
+
+    /// A paragraph or a list under a code well stands 0.75 L under its closing fence line, a quarter line more than
+    /// under other blocks, with a blank line between them or none; a heading keeps its own space above.
+    @Test func theBlockUnderACodeWellStandsFurtherOff() throws {
+        let line = ThemeStore.shared.bodyLineHeight
+        let code = "```\nlet x = 1\n```\n"
+        let cases: [(text: String, below: String, gap: CGFloat)] = [
+            (code + "After.\n", "After.", 0.75 * line), (code + "\nAfter.\n", "After.", 0.75 * line), (code + "\n- An item.\n", "- An item.", 0.75 * line),
+            (code + "\n## Head\n", "## Head", ThemeStore.shared.heading(2).spaceAbove),
+        ]
+        for (text, below, gap) in cases {
+            let editor = try Rhythm("Lead-in.\n\n" + text, caret: 0)
+            defer { editor.close() }
+            let fence = try editor.line(at: (editor.view.string as NSString).range(of: "```", options: .backwards).location)
+            let next = try editor.line(at: editor.at(below))
+            #expect(abs(next.minY - fence.maxY - gap) <= 0.5, "\(text.debugDescription): \(next.minY - fence.maxY) pt under the fence")
+            print("Under a code well: \(below) \(next.minY - fence.maxY) pt under the closing fence line")
         }
     }
 

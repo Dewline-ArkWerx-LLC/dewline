@@ -780,9 +780,10 @@ extension MarkdownStyler {
             top = above.location
         }
         var before: MarkdownBlock.Kind? = typed ? .paragraph : nil
+        var picture = false
         if !typed {
             map.walk(from: location, backward: true) { block in
-                before = block.kind
+                (before, picture) = (block.kind, !block.rendered.isEmpty)
                 return false
             }
         }
@@ -801,9 +802,9 @@ extension MarkdownStyler {
         case (.tableHead, _): wanted = line / 2
         // A quote, callout or code block right under one of them stands a line off it, so the two frames read apart.
         case (_, let before?) where [.quote, .callout, .code].contains(kind) && [.quote, .callout, .code].contains(before): wanted = line
-        // The well's padding below its code equals the gap a paragraph takes, so the block under it stands a quarter line
-        // further off and reads apart from the well.
-        case (_, .code?): wanted = line / 2 + line / 4
+        // A well's padding below its code equals the gap a paragraph takes, so the block under it stands a quarter line
+        // further off and reads apart from the well. A picture keeps the paragraph gap.
+        case (_, .code?) where !picture: wanted = line / 2 + line / 4
         default: wanted = line / 2
         }
         // A callout's first line sits the well's room below the well's top, which keeps the gap above it.

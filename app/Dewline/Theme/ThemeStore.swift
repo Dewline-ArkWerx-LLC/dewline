@@ -273,10 +273,10 @@ final class ThemeStore {
     }
 
     /// Heading levels 1 to 6 (synthesis 2.3) on a 1.25 ratio from the body, in whole points: at 16 pt, H1 31 / 620 with
-    /// -0.01 em tracking, H2 25 / 600, H3 20 / 600, H4 the body size in semibold, H5 13 in semibold small caps when the
-    /// body face has them, tracked +0.06 em, H6 the body size in italic; those weights and the optical size axis apply to
-    /// Bricolage, and other faces set semibold. A line box is 1.2 times the size on the quarter-line grid, at least a
-    /// body line; the space above is 2, 1.75 and 1.5 lines for H1 to H3 and one line for the rest.
+    /// -0.01 em tracking, H2 25 / 600, H3 20 / 600, H4 the body size in semibold, H5 the body size in semibold small caps
+    /// when the body face has them, tracked +0.06 em, H6 the body size in italic; those weights and the optical size axis
+    /// apply to Bricolage, and other faces set semibold. A line box is 1.2 times the size on the quarter-line grid, at
+    /// least a body line; the space above is 2, 1.75 and 1.5 lines for H1 to H3 and one line for the rest.
     func heading(_ level: Int) -> Heading {
         if let heading = headings[level] { return heading }
         func step(_ steps: Double) -> CGFloat {
@@ -290,13 +290,12 @@ final class ThemeStore {
             return NSFont(descriptor: NSFontDescriptor(fontAttributes: [.family: headingFace, .variation: variation]), size: size)
                 ?? Faces.font(headingFace, size: size, weight: .semibold)
         }
-        let small = (0.8125 * bodySize).rounded()
         let (font, kern, above): (NSFont, CGFloat, CGFloat) = switch level {
         case 1: (display(step(3), 620, opticalSize: 48), -0.01 * step(3), 2)
         case 2: (display(step(2), 600), 0, 1.75)
         case 3: (display(step(1), 600), 0, 1.5)
         case 4: (Faces.font(bodyFace, size: bodySize, weight: .semibold), 0, 1)
-        case 5: (smallCaps(Faces.font(bodyFace, size: small, weight: .semibold)), 0.06 * small, 1)
+        case 5: (smallCaps(Faces.font(bodyFace, size: bodySize, weight: .semibold)), 0.06 * bodySize, 1)
         default: (self.font(bodyFont, adding: .italic), 0, 1)
         }
         let line = bodyLineHeight, quarter = line / 4

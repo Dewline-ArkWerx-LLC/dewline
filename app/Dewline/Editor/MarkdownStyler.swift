@@ -493,20 +493,25 @@ extension MarkdownStyler {
         }
         // Markers repeat: each one's width is measured once.
         var widths: [NSAttributedString: CGFloat] = [:]
+        func width(of run: NSRange) -> CGFloat {
+            let markers = styled.attributedSubstring(from: run)
+            let width = widths[markers] ?? markers.size().width
+            widths[markers] = width
+            return width
+        }
         let found = map.blocks(in: paragraphs)
         for block in found {
             let offset = block.range.location - paragraphs.location
             let lines = NSRange(location: offset, length: block.range.length)
             /// Hangs the run from the start of the block's first line to `content` in the margin by its width, in `font`
-            /// when one is given, so the text starts at the column's edge.
+            /// when one is given, so the text starts at the column's edge. At most 2 em hangs, as a heading's markers take; a
+            /// wider run sets the text in by the rest.
             func hangRun(to content: Int, in font: NSFont?) {
                 let first = styled.mutableString.paragraphRange(for: NSRange(location: lines.location, length: 0))
                 let run = NSRange(location: first.location, length: content - first.location)
                 guard run.length > 0, content <= NSMaxRange(first) else { return }
                 if let font { styled.addAttribute(.font, value: font, range: run) }
-                let markers = styled.attributedSubstring(from: run)
-                let hang = widths[markers] ?? markers.size().width
-                widths[markers] = hang
+                let hang = min(width(of: run), 2 * store.bodySize)
                 let style = styled.attribute(.paragraphStyle, at: first.location, effectiveRange: nil) as? NSParagraphStyle ?? .default
                 styled.addAttributes([.dewlineHang: hang, .paragraphStyle: hung(style, hang)], range: first)
             }
@@ -526,8 +531,11 @@ extension MarkdownStyler {
                 if heading.kern != 0 { styled.addAttribute(.kern, value: heading.kern, range: span.content) }
                 hangRun(to: span.content.location, in: heading.markerFont)
             case .footnoteDefinition where !source:
-                // Its `[^label]: ` hangs in the margin as a heading's markers do, so its text starts at the column's edge.
-                if let span = block.spans.first(where: { $0.kind == .footnoteDefinition }) { hangRun(to: span.content.location + offset, in: nil) }
+                // Its `[^label]: ` hangs in the margin as a heading's markers do, in a body face small enough to keep within
+                // 2 em, down to 0.8125 of the body size; a longer label sets the text in by the rest.
+                guard let span = block.spans.first(where: { $0.kind == .footnoteDefinition }), span.content.location > 0 else { break }
+                let scale = min(max(2 * store.bodySize / width(of: NSRange(location: lines.location, length: span.content.location)), 0.8125), 1)
+                hangRun(to: span.content.location + offset, in: scale < 1 ? NSFont(descriptor: store.bodyFont.fontDescriptor, size: store.bodySize * scale) : nil)
             case .thematicBreak where !source:
                 // Its characters keep their room, clear under the rule the view draws, and show instead of it to a caret
                 // on their line.
@@ -553,6 +561,7 @@ extension MarkdownStyler {
             }
             Constructs.style(block, lines: lines, in: styled, source: source)
             let spans = Self.styled(block, at: offset, in: styled.mutableString)
+            let starts = Self.textStarts(of: block, at: offset, in: styled.mutableString)
             for span in spans {
                 switch span.kind {
                 case .strong:
@@ -583,7 +592,7 @@ extension MarkdownStyler {
                 }
                 let reveal = Self.touches(span, revealing) || Self.hides(span, changed)
                 if reveal { revealed.insert(span.shifted(by: paragraphs.location)) }
-                mark(span, revealed: reveal || source, in: styled, at: paragraphs.location)
+                mark(span, revealed: reveal || source, in: styled, starts: starts)
             }
             for hit in Links.imports(in: styled.mutableString, range: lines, at: paragraphs.location, of: block) where !source {
                 styled.addAttributes(Links.style, range: hit.range)
@@ -833,8 +842,9 @@ extension MarkdownStyler {
         return merged
     }
 
-    /// Shows or hides `span`'s markers in `storage`, which starts `base` into the note.
-    private func mark(_ span: SyntaxSpan, revealed: Bool, in storage: NSMutableAttributedString, at base: Int) {
+    /// Shows or hides `span`'s markers in `storage`, where `starts` holds the offsets at which its block's items', task
+    /// labels' and table cells' text starts.
+    private func mark(_ span: SyntaxSpan, revealed: Bool, in storage: NSMutableAttributedString, starts: Set<Int>) {
         for marker in span.markers {
             if span.kind == .item {
                 // A bullet keeps its room, so the text stays put when it shows, and the view draws a dot over it. A
@@ -860,7 +870,7 @@ extension MarkdownStyler {
                 if span.kind == .inlineCode { storage.removeAttribute(.kern, range: marker) }
             } else {
                 // A code span's hidden backticks keep the room its chip takes past the code.
-                let hidden = span.kind == .inlineCode ? Self.hiddenBacktick(chipKern(marker, of: span, in: storage.mutableString, at: base)) : Self.hiddenMarker
+                let hidden = span.kind == .inlineCode ? Self.hiddenBacktick(chipKern(marker, of: span, in: storage.mutableString, starts: starts)) : Self.hiddenMarker
                 CFAttributedStringSetAttributes(storage, CFRange(location: marker.location, length: marker.length), hidden, false)
             }
         }
@@ -877,29 +887,36 @@ extension MarkdownStyler {
         return hidden
     }
 
-    /// The room code span `span`'s hidden backtick `marker` keeps for its chip, in `text`, which starts `base` into the
-    /// note: none where the code opens a paragraph's, an item's or a table cell's text, so its glyphs start on that edge;
-    /// 1 pt inside an opening bracket or quote and before closing punctuation; else the chip's pad.
-    private func chipKern(_ marker: NSRange, of span: SyntaxSpan, in text: NSString, at base: Int) -> CGFloat {
+    /// The room code span `span`'s hidden backtick `marker` keeps for its chip, in `text`: none where the code opens a
+    /// paragraph's text or text at one of `starts`, so its glyphs start on that edge; 1 pt inside an opening bracket or
+    /// quote and before closing punctuation; else the chip's pad.
+    private func chipKern(_ marker: NSRange, of span: SyntaxSpan, in text: NSString, starts: Set<Int>) -> CGFloat {
         guard marker.location == span.range.location else {
             let after = NSMaxRange(marker)
             return after < text.length && Self.closers.contains(text.character(at: after)) ? 1 : Self.chipPad
         }
         let at = marker.location
-        guard at > 0, ![0x0A, 0x0D].contains(text.character(at: at - 1)) else { return 0 }
-        let starts = map.blocks(in: NSRange(location: base + at, length: 0)).contains { block in
-            block.spans.contains { token in
-                switch token.kind {
-                case .item, .tableCell: return block.range.location + token.content.location == base + at
-                // A task's label starts past its box and the blanks after it.
-                case .taskBox:
-                    let end = block.range.location + NSMaxRange(token.range) - base
-                    return end < at && (end..<at).allSatisfy { [0x20, 0x09].contains(text.character(at: $0)) }
-                default: return false
-                }
+        guard at > 0, ![0x0A, 0x0D].contains(text.character(at: at - 1)), !starts.contains(at) else { return 0 }
+        return Self.openers.contains(text.character(at: at - 1)) ? 1 : Self.chipPad
+    }
+
+    /// The offsets at which `block`'s items', task labels' and table cells' text starts, at the block's `offset` in
+    /// `text`.
+    private static func textStarts(of block: BlockMap.Block, at offset: Int, in text: NSString) -> Set<Int> {
+        var starts = Set<Int>()
+        for token in block.spans {
+            switch token.kind {
+            case .item, .tableCell: starts.insert(offset + token.content.location)
+            // A task's label starts past its box and the blanks after it.
+            case .taskBox:
+                let end = offset + NSMaxRange(token.range)
+                var at = end
+                while at < text.length, [0x20, 0x09].contains(text.character(at: at)) { at += 1 }
+                if at > end { starts.insert(at) }
+            default: break
             }
         }
-        return starts ? 0 : Self.openers.contains(text.character(at: at - 1)) ? 1 : Self.chipPad
+        return starts
     }
 
     /// Sets each quote line's `> ` in the quote's indent, so its text stays put while they show. A callout's title line
@@ -958,8 +975,18 @@ extension MarkdownStyler {
         guard !hide.isEmpty || !show.isEmpty || !changedBlocks.isEmpty else { return }
         storage.beginEditing()
         // In document order, the storage's attribute writes stay linear in the span count.
-        for span in hide.sorted(by: { $0.range.location < $1.range.location }) { mark(span, revealed: false, in: storage, at: 0) }
-        for span in show.sorted(by: { $0.range.location < $1.range.location }) { mark(span, revealed: true, in: storage, at: 0) }
+        // A hidden code span's block's text starts are found once a block.
+        var found: [Int: Set<Int>] = [:]
+        for span in hide.sorted(by: { $0.range.location < $1.range.location }) {
+            let blocks = span.kind == .inlineCode ? map.blocks(in: NSRange(location: span.range.location, length: 0)) : []
+            let starts = blocks.reduce(into: Set<Int>()) { starts, block in
+                let at = found[block.range.location] ?? Self.textStarts(of: block, at: block.range.location, in: storage.mutableString)
+                found[block.range.location] = at
+                starts.formUnion(at)
+            }
+            mark(span, revealed: false, in: storage, starts: starts)
+        }
+        for span in show.sorted(by: { $0.range.location < $1.range.location }) { mark(span, revealed: true, in: storage, starts: []) }
         for range in changedBlocks { restyle(range, in: storage, selection: selection) }
         storage.endEditing()
         // Code wells and inline math draw behind the text, so a block that changes shape repaints them; a heading's

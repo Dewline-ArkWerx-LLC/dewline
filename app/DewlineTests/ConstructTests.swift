@@ -190,6 +190,25 @@ struct ConstructTests {
         editor.expectBytesKept()
     }
 
+    /// A label too long for the margin shrinks its run and hangs 2 em of it, so none of it sits left of the margin, and
+    /// the note sets in by the rest.
+    @Test func longFootnoteLabelsHangWithinTheMargin() {
+        let text = "Text[^smith2020] more.\n\n[^smith2020]: The note.\n"
+        let editor = Editor(text, caret: 0)
+        let start = (text as NSString).range(of: "[^smith2020]:").location
+        let note = start + 14
+        func caret(_ index: Int) -> NSRect {
+            editor.view.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
+        }
+        let (edge, em) = (caret(0).minX, ThemeStore.shared.bodySize)
+        let (run, hung) = (caret(start).minX, caret(note).minX)
+        #expect(run >= edge - 2 * em - 0.5, "the label's run starts at \(run), the text above at \(edge)")
+        #expect(hung > edge, "the note starts at \(hung), the text above at \(edge)")
+        editor.place(start + 3)
+        #expect(abs(caret(start).minX - run) <= 0.5 && abs(caret(note).minX - hung) <= 0.5, "the label moved with the caret on it")
+        editor.expectBytesKept()
+    }
+
     @Test func calloutTypesHaveGlyphsAndAliasesShareThem() {
         for glyph in CalloutGlyph.allCases {
             #expect(!glyph.paths.stroke.isEmpty || !glyph.paths.fill.isEmpty, "\(glyph)")

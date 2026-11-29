@@ -278,7 +278,7 @@ struct SourceModeTests {
         let editor = Editor(text, caret: 0)
         let view = editor.view
         view.toggleSource(nil)
-        editor.settle()
+        editor.display()
         #expect(view.styler.showsSource)
         let string = text as NSString
         for first in ["Bullet", "Ordered", "Task"] {

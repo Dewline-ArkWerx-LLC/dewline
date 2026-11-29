@@ -232,9 +232,13 @@ final class Tables {
                 let live = min(touched, cells.count - 1)
                 let content = row.cells[live].content
                 Self.hide(row.range, but: content, cells: row.cells, in: styled)
+                // The hidden text after the cell's takes a line of its own when blanks end the cell's last line.
+                let after = NSRange(location: content.location, length: NSMaxRange(row.range) - content.location)
+                let lines = Self.cell(styled.attributedSubstring(from: after), aligned[live])
+                    .boundingRect(with: NSSize(width: widths[live], height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).height
                 let style = store.paragraphStyle(lineHeight: lineHeight, before: before).mutableCopy() as! NSMutableParagraphStyle
                 (style.firstLineHeadIndent, style.headIndent, style.tailIndent) = (starts[live], starts[live], starts[live] + widths[live])
-                style.paragraphSpacing = max(height - heights[live], 0)
+                style.paragraphSpacing = max(height - lines, 0)
                 if aligned[live] != .left { style.alignment = aligned[live] == .center ? .center : .right }
                 styled.addAttribute(.paragraphStyle, value: style, range: paragraph)
                 // A pipe in syntax color centered in each gap on the row's first line, and past the columns where the
@@ -349,8 +353,8 @@ final class Tables {
         return hang
     }
 
-    /// Hides the line `row` but the text `live` of one of its `cells`, and leaves the hidden text no room: the text
-    /// before `live` ends in a kern back to where it started, and the text after it starts with one. The pipes and
+    /// Hides the line `row` but the text `live` of one of its `cells`, and leaves the hidden text no room: each hidden
+    /// character kerns back its own advance, as a kern takes a glyph's advance to zero and no further. The pipes and
     /// padding are no caret stops, but an empty cell's first blank is one, where its text will start, and the other
     /// cells' text is, so an arrow across a pipe makes the next cell the caret's.
     private static func hide(_ row: NSRange, but live: NSRange, cells: [(range: NSRange, content: NSRange)], in styled: NSMutableAttributedString) {
@@ -362,16 +366,18 @@ final class Tables {
             skipped.remove(integersIn: Range(cell.content)!)
             if cell.content.length == 0, cell.range.length > 0, text.character(at: cell.range.location) == 0x20 { skipped.remove(cell.range.location) }
         }
+        var advances: [String: CGFloat] = [:]
         for part in hidden.rangeView {
             styled.addAttributes([.font: MarkdownStyler.hiddenFont, .foregroundColor: NSColor.clear], range: NSRange(part))
             styled.removeAttribute(.kern, range: NSRange(part))
+            text.enumerateSubstrings(in: NSRange(part), options: .byComposedCharacterSequences) { character, range, _, _ in
+                guard let character else { return }
+                let advance = advances[character] ?? styled.attributedSubstring(from: range).size().width
+                advances[character] = advance
+                styled.addAttribute(.kern, value: -advance, range: range)
+            }
         }
         for part in skipped.rangeView { styled.addAttribute(.dewlineSkip, value: true, range: NSRange(part)) }
-        let before = NSRange(location: row.location, length: live.location - row.location)
-        let after = NSRange(location: NSMaxRange(live), length: NSMaxRange(row) - NSMaxRange(live))
-        for (part, at) in [(before, NSMaxRange(before) - 1), (after, after.location)] where part.length > 0 {
-            styled.addAttribute(.kern, value: -styled.attributedSubstring(from: part).size().width, range: text.rangeOfComposedCharacterSequence(at: at))
-        }
     }
 
     /// The cell of a row, by the cells' ranges, that the selection touches first, else the last when the selection starts

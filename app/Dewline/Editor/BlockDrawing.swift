@@ -255,12 +255,12 @@ final class BlockFragment: NSTextLayoutFragment {
         return line.typographicBounds.minX + line.locationForCharacter(at: line.characterRange.location).x
     }
 
-    /// Where a table line's first column starts, in this fragment's coordinates: past its hanging pipe, and before the
-    /// caret's cell a wrapped row's first line starts at.
+    /// Where a table line's first column starts, in this fragment's coordinates: past its hanging pipe, and at the
+    /// column's start in a wrapped row laid out for the caret's cell, whose text starts in its column as the cell aligns.
     var tableStart: CGFloat {
         guard case .table(let rule) = line.role else { return textStart }
-        let style = textLineFragments.first.flatMap { $0.attributedString.attribute(.paragraphStyle, at: $0.characterRange.location, effectiveRange: nil) } as? NSParagraphStyle
-        return textStart + rule.hang - (style?.firstLineHeadIndent ?? 0)
+        guard rule.live == nil else { return (textLayoutManager?.textContainer?.lineFragmentPadding ?? 0) - layoutFragmentFrame.minX }
+        return textStart + rule.hang
     }
 
     /// A drawn table cell's box, in this fragment's coordinates: from its text's top to the fragment's foot.

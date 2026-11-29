@@ -98,6 +98,22 @@ private struct Editor {
         return try glyphX(at: location) + NSAttributedString(string: "|", attributes: [.font: font]).size().width / 2
     }
 
+    /// Each drawn cell's box in the view and the index of its row, by its text, in the table rows at `rows`.
+    func drawnCells(_ rows: [Int]) throws -> [String: (row: Int, box: NSRect)] {
+        let layout = try #require(view.textLayoutManager)
+        layout.ensureLayout(for: layout.documentRange)
+        var boxes: [String: (row: Int, box: NSRect)] = [:]
+        for (index, row) in rows.enumerated() {
+            let fragment = try #require(fragment(at: row) as? BlockFragment)
+            guard case .table(let rule) = fragment.line.role else { continue }
+            let origin = fragment.layoutFragmentFrame.origin
+            for cell in rule.cells {
+                boxes[cell.text.string] = (index, fragment.frame(of: cell).offsetBy(dx: view.textContainerOrigin.x + origin.x, dy: view.textContainerOrigin.y + origin.y))
+            }
+        }
+        return boxes
+    }
+
     /// The x of a point in the view in `fragment`'s coordinates.
     func x(_ x: CGFloat, in fragment: NSTextLayoutFragment) -> CGFloat {
         x - view.textContainerOrigin.x - fragment.layoutFragmentFrame.minX
@@ -648,23 +664,9 @@ struct TableTests {
         let note = Self.backoff + "\nAfter the table.\n"
         let editor = Editor(note, caret: (note as NSString).range(of: "The table below").location, width: 900, height: 900)
         let view = editor.view
-        let layout = try #require(view.textLayoutManager)
         let line = ThemeStore.shared.bodyLineHeight
         var rows: [Int] { ["| Endpoint", "| `POST /v1/events`", "| `POST /v1/batch`"].map { editor.find($0).location } }
-        // Each drawn cell's box in the view and its row, by its text.
-        func drawn() throws -> [String: (row: Int, box: NSRect)] {
-            layout.ensureLayout(for: layout.documentRange)
-            var boxes: [String: (row: Int, box: NSRect)] = [:]
-            for (index, row) in rows.enumerated() {
-                let fragment = try #require(editor.fragment(at: row) as? BlockFragment)
-                guard case .table(let rule) = fragment.line.role else { continue }
-                let origin = fragment.layoutFragmentFrame.origin
-                for cell in rule.cells {
-                    boxes[cell.text.string] = (index, fragment.frame(of: cell).offsetBy(dx: view.textContainerOrigin.x + origin.x, dy: view.textContainerOrigin.y + origin.y))
-                }
-            }
-            return boxes
-        }
+        func drawn() throws -> [String: (row: Int, box: NSRect)] { try editor.drawnCells(rows) }
         let cell = "retry with backoff, record the status code and the first 200 bytes of the body"
         let before = try drawn()
         try #require(before.count == 15, "the wide table draws \(before.count) cells at 900")
@@ -732,6 +734,41 @@ struct TableTests {
             "found at \(found), the cell in \(column.minX)...\(column.maxX) and \(top)...\(bottom)")
     }
 
+    /// T7 in aligned columns: typing in the caret's cell of a wrapped table's centered column, then of its numeric
+    /// column, which aligns right, moves no other drawn cell by more than 0.5 pt.
+    @Test func typingInAnAlignedCaretsCellMovesNoOtherCell() throws {
+        let note = """
+            | Endpoint | Tries | Mode | Behavior on 5xx | Escalation when the subscriber stays down for more than an hour |
+            |---|---|:-:|---|---|
+            | `POST /v1/events` | 17 | backoff | retry with backoff, record the status code and the first 200 bytes of the body | page platform on-call, then email the subscriber's listed contact |
+            | `POST /v1/batch` | 3 | split | split the batch in half and retry each half | open a ticket in the ingest queue |
+
+            After the table.
+
+            """
+        let editor = Editor(note, caret: (note as NSString).range(of: "After").location, width: 900, height: 900)
+        let view = editor.view
+        var rows: [Int] { ["| Endpoint", "| `POST /v1/events`", "| `POST /v1/batch`"].map { editor.find($0).location } }
+        for (cell, added) in [("backoff", " now"), ("17", "45")] {
+            editor.place(editor.find("After").location)
+            let before = try editor.drawnCells(rows)
+            try #require(before.count == 15, "the wide table draws \(before.count) cells at 900")
+            editor.place(NSMaxRange(editor.find(cell)))
+            for typed in 0...added.count {
+                if typed > 0 {
+                    editor.edit { view.insertText(String(Array(added)[typed - 1]), replacementRange: view.selectedRange()) }
+                }
+                let now = try editor.drawnCells(rows)
+                #expect(Set(now.keys) == Set(before.keys).subtracting([cell]), "drawn \(now.keys.sorted())")
+                for (text, (_, box)) in now {
+                    let old = try #require(before[text]).box
+                    #expect(
+                        abs(box.minX - old.minX) <= 0.5 && abs(box.minY - old.minY) <= 0.5 && abs(box.width - old.width) <= 0.5,
+                        "\(text) at \(box), drawn at \(old), \(typed) characters typed in \(cell)")
+                }
+            }
+        }
+    }
 
     @Test func tabAndShiftTabMoveBetweenCellsPastTheDelimiterRow() {
         let editor = Editor(Self.text, caret: 0)

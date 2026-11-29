@@ -1,8 +1,9 @@
 import AppKit
 
-/// Fenced code in Live: the block sits in a `codeBackground` well, as wide as the column or its widest line, breaking out
-/// evenly into both margins up to the container's bleed, and its fence lines are the well's top and bottom padding, their
-/// text hidden while the selection is off them. A folded block keeps its fences. A Mermaid block is `RenderedBlocks`'.
+/// Fenced code in Live: the block sits in a `codeBackground` well, as wide as the column or its widest line, from the
+/// column's edge to the container's and then into the left margin up to the container's bleed, and its fence lines are
+/// the well's top and bottom padding, their text hidden while the selection is off them. A folded block keeps its
+/// fences. A Mermaid block is `RenderedBlocks`'.
 @MainActor
 final class CodeFences {
     private let map: BlockMap
@@ -175,11 +176,13 @@ extension EditorTextView {
 
 extension MeasureContainer {
     /// How far left of the column the well of `code` starts, and how wide it is: as wide as the column when its widest
-    /// line fits, else as that line, centered on the column, up to `bleed` on each side, where longer lines wrap.
+    /// line fits, else as that line from the column's edge; a well wider than the room right of that edge ends at the
+    /// container's and starts left of the column by the excess, up to `bleed`, where longer lines wrap.
     func well(_ code: CodeWell) -> (shift: CGFloat, width: CGFloat) {
         let column = self.column - 2 * lineFragmentPadding
-        let width = min(max(column, code.width), column + 2 * bleed)
-        return ((width - column) / 2, width)
+        let room = size.width - 2 * lineFragmentPadding
+        let width = min(max(column, code.width), room + bleed)
+        return (max(width - room, 0), width)
     }
 }
 

@@ -221,6 +221,13 @@ final class EditorTextView: CaretTextView {
         styler.highlights.recolor()
     }
 
+    /// Colors the code lines a viewport layout adds after their spans arrived, which TextKit 2 validates no rendering
+    /// attributes for. Focus dims through the same attribute, which coloring would undo.
+    override func textViewportLayoutControllerDidLayout(_ textViewportLayoutController: NSTextViewportLayoutController) {
+        super.textViewportLayoutControllerDidLayout(textViewportLayoutController)
+        if !focusMode { styler.highlights.validateViewport() }
+    }
+
     /// Live draws its bullets, boxes, rules and hangs in TextKit 2's layout fragments, which a switch to TextKit 1 drops;
     /// Source is attributes alone, so the note shows its source instead.
     @objc private func willSwitchToTextKit1(_ notification: Notification) {
@@ -290,10 +297,10 @@ final class EditorTextView: CaretTextView {
     }
 
     /// Centers the column at the measure, with margins of at least 32 pt; a narrower view fills. Code blocks and tables
-    /// wider than the column break out evenly into both margins, to 32 pt from the pane's left edge and no further right
-    /// than the container, which runs on to 32 pt from the right edge. Typewriter lets the first and last lines scroll to
-    /// the middle. Source mode's line numbers take the margin's left, and the text keeps its x. Returns whether the column
-    /// or the room beside it changed.
+    /// wider than the column start at its edge and run right to the container's edge, 32 pt from the pane's right edge;
+    /// one wider than that room moves left by the excess, to 32 pt from the pane's left edge at most. Typewriter lets the
+    /// first and last lines scroll to the middle. Source mode's line numbers take the margin's left, and the text keeps
+    /// its x. Returns whether the column or the room beside it changed.
     @discardableResult private func fitColumn(to width: CGFloat) -> Bool {
         // Code starts at the line numbers, room left for the margin rules of changes.
         if styler.code != nil {
@@ -1243,7 +1250,8 @@ extension NSAttributedString.Key {
 /// The layout manager's delegate: `BlockFragments` lays out drawn blocks, a code block's lines start at its well, a
 /// paragraph's hanging markers sit in the margin, a list item with a hidden bullet draws its dot with its own line, so the
 /// dot moves whenever the line does, and no line breaks between a hidden marker and the text it closes, such as a code
-/// span's closing backtick and the period after it, nor between a number and its unit.
+/// span's closing backtick and the period after it, nor between a number and its unit, nor before a code line's last
+/// one or two punctuation characters, such as its opening brace.
 private final class Fragments: NSObject, NSTextLayoutManagerDelegate {
     private let blocks = BlockFragments()
 
@@ -1271,13 +1279,14 @@ private final class Fragments: NSObject, NSTextLayoutManagerDelegate {
         guard let content = textLayoutManager.textContentManager as? NSTextContentStorage, let storage = content.textStorage else { return true }
         let at = content.offset(from: content.documentRange.location, to: location)
         guard at > 0, at < storage.length else { return true }
+        let text = storage.mutableString
         // A table row laid out for the caret's cell starts no line before the cell's text.
         if let line = storage.attribute(.dewlineBlock, at: at, effectiveRange: nil) as? BlockLine, case .table(let rule) = line.role, let live = rule.live,
-            at <= storage.mutableString.paragraphRange(for: NSRange(location: at, length: 0)).location + live.location {
+            at <= text.paragraphRange(for: NSRange(location: at, length: 0)).location + live.location {
             return false
         }
+        if storage.attribute(.dewlineCode, at: at, effectiveRange: nil) != nil, Self.isClosing(text, from: at) { return false }
         // A unit of 1 to 3 letters stays on the line of the number before it.
-        let text = storage.mutableString
         if at >= 2, text.character(at: at - 1) == 0x20, (0x30...0x39).contains(text.character(at: at - 2)) {
             var end = at
             while end < min(text.length, at + 4), let letter = UnicodeScalar(text.character(at: end)), CharacterSet.letters.contains(letter) { end += 1 }
@@ -1285,6 +1294,21 @@ private final class Fragments: NSObject, NSTextLayoutManagerDelegate {
         }
         guard (storage.attribute(.font, at: at, effectiveRange: nil) as? NSFont)?.pointSize ?? 1 < 1 else { return true }
         return [0x20, 0x09, 0x0A, 0x0D, 0xA0].contains(storage.mutableString.character(at: at - 1))
+    }
+
+    private static let punctuation = CharacterSet.punctuationCharacters.union(.symbols)
+
+    /// Whether the line from `at` to its end is 1 or 2 punctuation characters, blanks aside: `{`, `{}`, `);` or `=>`.
+    private static func isClosing(_ text: NSString, from at: Int) -> Bool {
+        var count = 0
+        for index in at..<text.length {
+            let character = text.character(at: index)
+            if character == 0x0A || character == 0x0D { break }
+            if character == 0x20 || character == 0x09 { continue }
+            count += 1
+            guard count <= 2, let scalar = UnicodeScalar(character), punctuation.contains(scalar) else { return false }
+        }
+        return count > 0
     }
 }
 
@@ -1309,10 +1333,12 @@ private final class CodeFragment: NSTextLayoutFragment {
         -(container?.well(code).shift ?? 0)
     }
 
-    /// Its lines wrap at the well's right edge, short of the container's.
+    /// Its lines wrap at the well's right edge, short of the container's: the column's edge less what the well runs
+    /// past it.
     override var trailingPadding: CGFloat {
         guard let container else { return 0 }
-        return container.size.width - container.column - container.well(code).shift
+        let well = container.well(code)
+        return container.size.width - container.column - (well.width - (container.column - 2 * container.lineFragmentPadding) - well.shift)
     }
 }
 

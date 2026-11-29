@@ -5,11 +5,14 @@ import AppKit
 /// left of the first column, and the caret's row only shows its pipes. The delimiter line is a half line holding the rule
 /// under the head, and shows its dashes in their columns to a caret on it. Body rows stand half a line apart, a hairline
 /// between them. A column left unaligned whose body cells are all numbers aligns right.
-/// Columns are as wide as their widest cell. A table's rows run past the measure to the container's width; a table wider
-/// than that shrinks its columns toward their least widths (a cell of 12 characters or fewer and a code span never
-/// wrap), shares the room left in proportion to what each column wants beyond its least, and its rows draw their cells
-/// wrapped in their columns, but the caret's row lays out the caret's cell as text in its column. While the selection is
-/// in the table, its columns only widen and its rows never switch between one line and wrapped.
+/// Columns are as wide as their widest cell. A table wider than the text column breaks out evenly into both margins, up
+/// to `bleed` on each side. A table wider than that wraps: each column wants its widest body cell, or its head's least
+/// width when that is wider, so a long head wraps in its column; a column that wants no more than an even share of the
+/// room left keeps what it wants, and the rest share what is left in proportion to what they want, never below their
+/// least widths (a cell of 12 characters or fewer, else its longest word or the longest part of a code span between its
+/// blanks). Its rows draw their cells wrapped in their columns, but the caret's row lays out the caret's cell as text in
+/// its column. While the selection is in the table, its columns only widen and its rows never switch between one line
+/// and wrapped.
 @MainActor
 final class Tables {
     enum Alignment {
@@ -28,8 +31,12 @@ final class Tables {
     private let map: BlockMap
     /// The token ranges of the heads and rows showing their source.
     private var revealed: Set<NSRange> = []
-    /// The table holding the selection, by its head's location, its column widths and whether its rows wrap.
-    private var active: (head: Int, widths: [CGFloat], wraps: Bool)?
+    /// The table holding the selection, by its head's location, its column widths, whether its rows wrap, and the width
+    /// they were fit in.
+    private var active: (head: Int, widths: [CGFloat], wraps: Bool, available: CGFloat)?
+    /// The text column's width, and the room a table may take from each margin beside it.
+    var prose = CGFloat.greatestFiniteMagnitude
+    var bleed: CGFloat = 0
     /// The delimiter line's font for a body font and line height.
     private var dashes: (body: NSFont, line: CGFloat, font: NSFont)?
 
@@ -70,6 +77,16 @@ final class Tables {
         return Array(Set(now.symmetricDifference(revealed).compactMap { table(at: $0.location)?.range }))
     }
 
+    /// Every table's lines, from its head to its last row.
+    var ranges: [NSRange] {
+        var ranges: [NSRange] = []
+        map.walk(from: 0) { block in
+            if block.kind == .tableHead, let range = range(at: block.range.location) { ranges.append(range) }
+            return true
+        }
+        return ranges
+    }
+
     /// Lays out the tables in `styled`, a copy of the storage from `offset` on, for a selection in its coordinates.
     func style(_ styled: NSMutableAttributedString, at offset: Int, selection: [NSRange], width: CGFloat) {
         let whole = NSRange(location: offset, length: styled.length)
@@ -81,7 +98,7 @@ final class Tables {
         }
     }
 
-    private func lay(_ table: Table, in styled: NSMutableAttributedString, at offset: Int, selection: [NSRange], width available: CGFloat) {
+    private func lay(_ table: Table, in styled: NSMutableAttributedString, at offset: Int, selection: [NSRange], width: CGFloat) {
         guard let headToken = table.head.spans.first(where: { $0.kind == .tableHead })?.shifted(by: table.head.range.location - offset) else { return }
         let store = ThemeStore.shared
         let text = styled.mutableString
@@ -137,13 +154,16 @@ final class Tables {
         let measured = lines.map { line in line.cells.prefix(count).map { styled.attributedSubstring(from: $0.content).size().width } }
         let natural = (0..<count).map { column in (measured.map { $0.count > column ? $0[column] : 0 }.max() ?? 0).rounded(.up) }
         let gap = (body.pointSize * 1.5).rounded()
+        // The text column and the bleed on each side of it, and no further right than `width` from where the shift left
+        // starts the table.
+        let available = min(prose + 2 * bleed, width + bleed)
         let room = available - gap * CGFloat(count - 1)
         // While the selection is in the table its fit holds: one-line columns only widen, wrapped ones keep their widths.
         let range = NSRange(location: table.head.range.location - offset, length: max(NSMaxRange(headToken.range), NSMaxRange(lines.last!.token)) - (table.head.range.location - offset))
         let inside = Self.touches(range, selection)
         var widths = natural
         let wraps: Bool
-        if inside, let held = active, held.head == table.head.range.location, held.widths.count == count {
+        if inside, let held = active, held.head == table.head.range.location, held.widths.count == count, held.available == available {
             wraps = held.wraps
             widths = wraps ? held.widths : zip(natural, held.widths).map { max($0, $1) }
         } else {
@@ -157,11 +177,16 @@ final class Tables {
                 }
                 var least = (0..<count).map { column in narrowest.map { $0.count > column ? $0[column] : 0 }.max() ?? 0 }
                 if least.reduce(0, +) > room { least = least.map { min($0, room / CGFloat(count)) } }
-                widths = Self.fit(natural, least: least, into: room)
+                // A column wants its widest body cell, and its head's least width when that is wider: the head wraps in
+                // its column.
+                let wanted = (0..<count).map { column in
+                    max((measured.dropFirst().map { $0.count > column ? $0[column] : 0 }.max() ?? 0).rounded(.up), narrowest[0].count > column ? narrowest[0][column] : 0)
+                }
+                widths = Self.fit(wanted, least: least, into: room)
             }
         }
         if inside {
-            active = (table.head.range.location, widths, wraps)
+            active = (table.head.range.location, widths, wraps, available)
         } else if active?.head == table.head.range.location {
             active = nil
         }
@@ -169,6 +194,8 @@ final class Tables {
         var starts: [CGFloat] = [0]
         for width in widths.dropLast() { starts.append(starts.last! + width + gap) }
         let total = starts.last! + widths.last!
+        // A table wider than the text column takes half its excess from each margin, up to the bleed.
+        let shift = min(max((total - prose) / 2, 0), bleed).rounded()
         let lineHeight = store.bodyLineHeight
         let place = { (part: NSRange, cells: [(range: NSRange, content: NSRange)], measured: [CGFloat], aligned: [Alignment], font: NSFont, shown: Bool) in
             Self.place(part, cells: cells, measured: measured, aligned: aligned, starts: starts, widths: widths, gap: gap,
@@ -190,13 +217,13 @@ final class Tables {
                 let runs = Self.cells(ofDelimiter: delimiter, in: text)
                 let hang = place(delimiter, Array(runs.prefix(count)), runs.prefix(count).map { styled.attributedSubstring(from: $0.content).size().width },
                     Array(repeating: .left, count: count), font, true)
-                rule = TableRule(width: total, across: false, color: store.color(.quoteRule), kind: .delimiter, hang: hang)
+                rule = TableRule(width: total, across: false, color: store.color(.quoteRule), kind: .delimiter, hang: hang, shift: shift)
             } else {
                 styled.addAttributes([.font: MarkdownStyler.hiddenFont, .foregroundColor: NSColor.clear], range: delimiter)
                 var outside = IndexSet(integersIn: Range(delimiter)!)
                 for run in Self.cells(ofDelimiter: delimiter, in: text) { outside.remove(integersIn: Range(run.content)!) }
                 for part in outside.rangeView { styled.addAttribute(.dewlineSkip, value: true, range: NSRange(part)) }
-                rule = TableRule(width: total, across: true, color: store.color(.quoteRule), kind: .delimiter)
+                rule = TableRule(width: total, across: true, color: store.color(.quoteRule), kind: .delimiter, shift: shift)
             }
             styled.addAttribute(.dewlineBlock, value: BlockLine(.table(rule)), range: paragraph)
         }
@@ -222,9 +249,11 @@ final class Tables {
                     cells = zip(cells, heights).map { TableCell(x: $0.x, top: height - $1, width: $0.width, text: $0.text, source: $0.source) }
                 }
                 guard shown, let touched = Self.caretCell(row.cells.map(\.range), selection), !cells.isEmpty else {
+                    // The hidden source draws no code chip; the drawn cells carry their own.
                     styled.addAttributes([.font: MarkdownStyler.hiddenFont, .foregroundColor: NSColor.clear], range: row.range)
+                    styled.removeAttribute(.dewlineCodeChip, range: row.range)
                     styled.addAttribute(.paragraphStyle, value: store.paragraphStyle(lineHeight: height, before: before), range: paragraph)
-                    styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, cells: cells))), range: paragraph)
+                    styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, shift: shift, cells: cells))), range: paragraph)
                     continue
                 }
                 // The caret's cell is text in its column, and the row's other cells stay drawn.
@@ -253,7 +282,7 @@ final class Tables {
                 }
                 cells.remove(at: live)
                 let rule = TableRule(
-                    width: total, across: false, color: color, kind: kind, cells: cells, pipes: pipes,
+                    width: total, across: false, color: color, kind: kind, shift: shift, cells: cells, pipes: pipes,
                     live: NSRange(location: content.location - paragraph.location, length: content.length))
                 styled.addAttribute(.dewlineBlock, value: BlockLine(.table(rule)), range: paragraph)
                 continue
@@ -261,7 +290,7 @@ final class Tables {
             styled.addAttribute(.paragraphStyle, value: store.paragraphStyle(lineHeight: lineHeight, before: before), range: paragraph)
             let cells = Array(row.cells.prefix(count))
             let hang = place(row.range, cells, measured[index], aligned, body, shown)
-            styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, hang: hang))), range: paragraph)
+            styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, hang: hang, shift: shift))), range: paragraph)
         }
     }
 
@@ -353,10 +382,10 @@ final class Tables {
         return hang
     }
 
-    /// Hides the line `row` but the text `live` of one of its `cells`, and leaves the hidden text no room: each hidden
-    /// character kerns back its own advance, as a kern takes a glyph's advance to zero and no further. The pipes and
-    /// padding are no caret stops, but an empty cell's first blank is one, where its text will start, and the other
-    /// cells' text is, so an arrow across a pipe makes the next cell the caret's.
+    /// Hides the line `row` but the text `live` of one of its `cells`, and leaves the hidden text no room and no code
+    /// chip: each hidden character kerns back its own advance, as a kern takes a glyph's advance to zero and no further.
+    /// The pipes and padding are no caret stops, but an empty cell's first blank is one, where its text will start, and the
+    /// other cells' text is, so an arrow across a pipe makes the next cell the caret's.
     private static func hide(_ row: NSRange, but live: NSRange, cells: [(range: NSRange, content: NSRange)], in styled: NSMutableAttributedString) {
         let text = styled.mutableString
         var hidden = IndexSet(integersIn: Range(row)!)
@@ -370,6 +399,7 @@ final class Tables {
         for part in hidden.rangeView {
             styled.addAttributes([.font: MarkdownStyler.hiddenFont, .foregroundColor: NSColor.clear], range: NSRange(part))
             styled.removeAttribute(.kern, range: NSRange(part))
+            styled.removeAttribute(.dewlineCodeChip, range: NSRange(part))
             text.enumerateSubstrings(in: NSRange(part), options: .byComposedCharacterSequences) { character, range, _, _ in
                 guard let character else { return }
                 let advance = advances[character] ?? styled.attributedSubstring(from: range).size().width
@@ -430,33 +460,67 @@ final class Tables {
         return rest == "%" || (rest.count <= 3 && rest.allSatisfy(\.isLetter))
     }
 
-    /// Column widths that fill `room`: each column keeps its `least`, and what is left goes to each column in proportion
-    /// to how much wider than that its widest cell is.
-    private static func fit(_ widths: [CGFloat], least: [CGFloat], into room: CGFloat) -> [CGFloat] {
-        let slack = max(room - least.reduce(0, +), 0)
-        let wanted = zip(widths, least).map { max($0 - $1, 0) }
-        let total = wanted.reduce(0, +)
-        return zip(least, wanted).map { least, wanted in (least + (total > 0 ? min(wanted, slack * wanted / total) : 0)).rounded(.down) }
+    /// Column widths that fill `room`: while a column wants no more than an even share of the room left, it keeps what
+    /// it wants; the rest share what is left in proportion to what they want, none below its `least`.
+    private static func fit(_ wanted: [CGFloat], least: [CGFloat], into room: CGFloat) -> [CGFloat] {
+        var widths = [CGFloat?](repeating: nil, count: wanted.count)
+        var left = room
+        func open() -> [Int] { widths.indices.filter { widths[$0] == nil } }
+        while !open().isEmpty {
+            let fair = left / CGFloat(open().count)
+            let fits = open().filter { wanted[$0] <= fair }
+            let taken = fits.map { wanted[$0] }.reduce(0, +)
+            let rest = open().filter { !fits.contains($0) }.map { least[$0] }.reduce(0, +)
+            // Only while the columns still open keep room for their least widths.
+            guard !fits.isEmpty, left - taken >= rest else { break }
+            for column in fits { widths[column] = wanted[column] }
+            left -= taken
+        }
+        while !open().isEmpty {
+            let share = left / open().map { wanted[$0] }.reduce(0, +)
+            let floored = open().filter { least[$0] > wanted[$0] * share }
+            guard !floored.isEmpty else {
+                for column in open() { widths[column] = wanted[column] * share }
+                break
+            }
+            for column in floored { widths[column] = least[column] }
+            left -= floored.map { least[$0] }.reduce(0, +)
+        }
+        return widths.map { ($0 ?? 0).rounded(.down) }
     }
 
-    /// The narrowest a cell draws: all of it when it has 12 characters or fewer, else its longest word, each code span
-    /// in it counting as one: a path in code breaks at no slash.
+    /// The narrowest a cell draws: all of it when it has 12 characters or fewer, else its longest word or the longest part
+    /// of a code span between its blanks: a path in code breaks at no slash.
     private static func least(_ cell: NSAttributedString, code: [NSRange]) -> CGFloat {
         if cell.string.trimmingCharacters(in: .whitespaces).count <= 12 { return cell.size().width.rounded(.up) }
-        var widest = code.map { cell.attributedSubstring(from: $0).size().width }.max() ?? 0
-        (cell.string as NSString).enumerateSubstrings(in: NSRange(location: 0, length: cell.length), options: .byWords) { _, word, _, _ in
+        let text = cell.string as NSString
+        var widest: CGFloat = 0
+        for span in code {
+            var start = span.location
+            for at in span.location...NSMaxRange(span) where at == NSMaxRange(span) || text.character(at: at) == 0x20 {
+                if at > start { widest = max(widest, cell.attributedSubstring(from: NSRange(location: start, length: at - start)).size().width) }
+                start = at + 1
+            }
+        }
+        text.enumerateSubstrings(in: NSRange(location: 0, length: cell.length), options: .byWords) { _, word, _, _ in
             widest = max(widest, cell.attributedSubstring(from: word).size().width)
         }
         return widest.rounded(.up)
     }
 
-    /// A cell's text, aligned for drawing in its column, its code spans on their background with no break at their blanks.
+    /// A blank between a number and a unit of 1 to 3 letters.
+    private static let unit = try! NSRegularExpression(pattern: "(?<=[0-9]) (?=\\p{L}{1,3}(?!\\p{L}))")
+
+    /// A cell's text, aligned for drawing in its column, its code spans on their background and a number on the line of
+    /// its unit.
     private static func cell(_ text: NSAttributedString, _ alignment: Alignment) -> NSAttributedString {
         let aligned = NSMutableAttributedString(attributedString: text)
         aligned.enumerateAttribute(.dewlineCodeChip, in: NSRange(location: 0, length: aligned.length)) { value, run, _ in
             guard value != nil else { return }
             aligned.addAttribute(.backgroundColor, value: ThemeStore.shared.color(.codeBackground), range: run)
-            aligned.mutableString.replaceOccurrences(of: " ", with: "\u{00A0}", range: run)
+        }
+        for match in unit.matches(in: aligned.string, range: NSRange(location: 0, length: aligned.length)) {
+            aligned.mutableString.replaceCharacters(in: match.range, with: "\u{00A0}")
         }
         guard alignment != .left else { return aligned }
         let style = ThemeStore.shared.paragraphStyle(lineHeight: ThemeStore.shared.bodyLineHeight).mutableCopy() as! NSMutableParagraphStyle

@@ -207,7 +207,7 @@ struct EditRestyleTests {
         #expect(editor.view.needsDisplay)
     }
 
-    /// A wrapped line of fenced code hangs one indent past its own leading blanks, never at column 0.
+    /// A wrapped line of fenced code hangs two indents past its own leading blanks, never at column 0.
     @Test func wrappedCodeHangsPastItsIndent() throws {
         let editor = Editor("Above\n\n```\n    let x = 1\n```\n\nBelow\n", caret: 0)
         defer { editor.close() }
@@ -216,7 +216,7 @@ struct EditRestyleTests {
         let style = try #require(storage.attribute(.paragraphStyle, at: 11, effectiveRange: nil) as? NSParagraphStyle)
         let font = try #require(storage.attribute(.font, at: 11, effectiveRange: nil) as? NSFont)
         let space = NSAttributedString(string: " ", attributes: [.font: font]).size().width
-        #expect(abs(style.headIndent - style.firstLineHeadIndent - 8 * space) < 0.01)
+        #expect(abs(style.headIndent - style.firstLineHeadIndent - 12 * space) < 0.01)
     }
 
     /// A code span's chip is drawn under the change marks rather than set as a background the text draws over them.

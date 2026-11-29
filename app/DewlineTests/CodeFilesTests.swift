@@ -41,6 +41,7 @@ struct CodeFilesTests {
         let numbers = try #require(textView.enclosingScrollView?.verticalRulerView as? LineNumbers)
         #expect(textView.enclosingScrollView?.rulersVisible == true)
         #expect(numbers.lineStarts() == [0, 10, 11, 27, 47, 62, 87, 497])
+        #expect(numbers.numbersEnd == numbers.ruleThickness - 8)
         #expect(!textView.isAutomaticQuoteSubstitutionEnabled && !textView.isContinuousSpellCheckingEnabled)
         // The whole file is highlighted: "import" takes the keyword color.
         let layout = try #require(textView.textLayoutManager)
@@ -80,6 +81,30 @@ struct CodeFilesTests {
         #expect(error == nil)
         #expect(document?.fileType == MarkdownDocument.type)
         #expect(CodeFile.language(of: dockerfile) == "dockerfile")
+    }
+
+    /// Source mode keeps a note's text at the x Live sets it at, beside the line numbers, which end 12 pt left of it.
+    @Test func sourceModeKeepsANotesTextWhereLiveSetsIt() throws {
+        let folder = try Folder(Self.files(["note.md": "# Notes\n\nA line of text, and another after it.\n"]))
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        let controller = MainWindowController(folder: folder)
+        defer { (controller.document as? NSDocument)?.close() }
+        controller.open(folder.url.appending(path: "note.md"), newTab: false)
+        let textView = try #require(controller.textView)
+        let window = try #require(controller.window)
+        window.setFrame(NSRect(x: 0, y: 0, width: 1440, height: 900), display: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        func textX() -> CGFloat {
+            textView.convert(NSPoint(x: textView.textContainerOrigin.x + (textView.textContainer?.lineFragmentPadding ?? 0), y: 0), to: nil).x
+        }
+        let live = textX()
+        textView.toggleSource(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(textView.styler.showsSource && textView.enclosingScrollView?.rulersVisible == true)
+        let numbers = try #require(textView.enclosingScrollView?.verticalRulerView as? LineNumbers)
+        #expect(abs(textX() - live) <= 1, "Source text at \(textX()), Live's at \(live)")
+        let end = numbers.convert(NSPoint(x: numbers.numbersEnd, y: 0), to: nil).x
+        #expect(abs(end - (textX() - 12)) <= 0.5, "the numbers end at \(end), the text starts at \(textX())")
     }
 
     /// A Typst source opens as code, and its first line is drawn: the line numbers paint paper in their own strip only,

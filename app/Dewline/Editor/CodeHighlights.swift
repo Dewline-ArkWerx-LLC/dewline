@@ -22,7 +22,7 @@ final class CodeHighlights {
 
     /// In text order.
     private(set) var entries: [Entry] = []
-    /// The layout fragments colored since the spans last arrived.
+    /// The layout fragments checked since their text was last invalidated.
     private let colored = NSHashTable<NSTextLayoutFragment>.weakObjects()
     private static var lastID: UInt64 = 0
     /// One worker for the app.
@@ -122,11 +122,26 @@ final class CodeHighlights {
 
     /// Recolors every block, as after a theme change.
     func recolor() {
-        guard let layout = textView?.textLayoutManager, let content = layout.textContentManager else { return }
-        layout.invalidateRenderingAttributes(for: content.documentRange)
+        invalidate([NSRange(location: 0, length: textView?.textStorage?.length ?? 0)])
     }
 
-    /// Sets the colors of the code in `fragment`: the layout manager's rendering-attributes validator.
+    /// Drops the rendering attributes of `ranges` and validates their lines again, at once in the viewport: invalidating
+    /// waits for each line's next draw, which lines already on screen may not get.
+    func invalidate(_ ranges: [NSRange]) {
+        guard let layout = textView?.textLayoutManager, let content = layout.textContentManager else { return }
+        let invalidated = ranges.compactMap { textRange($0, in: content) }
+        for range in invalidated {
+            layout.removeRenderingAttribute(.foregroundColor, for: range)
+            layout.invalidateRenderingAttributes(for: range)
+        }
+        for fragment in colored.allObjects where invalidated.contains(where: fragment.rangeInElement.intersects) {
+            colored.remove(fragment)
+        }
+        validateViewport(invalidated)
+    }
+
+    /// Sets the colors of the code in `fragment`, then the Focus dim over its part outside the caret's block: the layout
+    /// manager's rendering-attributes validator.
     func validate(_ layout: NSTextLayoutManager, _ fragment: NSTextLayoutFragment) {
         guard let content = layout.textContentManager else { return }
         let start = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
@@ -145,6 +160,11 @@ final class CodeHighlights {
                 guard part.length > 0, let color = Self.color(span.codeClass), let textRange = textRange(part, in: content) else { continue }
                 layout.addRenderingAttribute(.foregroundColor, value: color, for: textRange)
             }
+        }
+        guard let focus = textView?.focusRange else { return }
+        for side in [NSRange(location: 0, length: focus.location), NSRange(location: NSMaxRange(focus), length: NSMaxRange(range))] {
+            guard let outside = textRange(NSIntersectionRange(side, range), in: content), !outside.isEmpty else { continue }
+            layout.addRenderingAttribute(.foregroundColor, value: ThemeStore.shared.color(.syntax), for: outside)
         }
     }
 
@@ -166,33 +186,34 @@ final class CodeHighlights {
     private func install(_ spans: [CodeSpan], for id: UInt64, text: String) {
         guard let index = entries.firstIndex(where: { $0.id == id && $0.text == text }) else { return }
         entries[index].spans = spans
-        guard let layout = textView?.textLayoutManager, let content = layout.textContentManager, let range = textRange(entries[index].range, in: content) else { return }
-        layout.invalidateRenderingAttributes(for: range)
-        // Invalidating waits for each line's next draw, which lines already on screen may not get.
-        colored.removeAllObjects()
-        validateViewport()
+        invalidate([entries[index].range])
     }
 
-    /// Colors the code lines in the viewport not colored since their spans arrived and marks them for display, which
-    /// nothing else asks for in a window in the background. Only those: enumerating the rest would make a layout
-    /// fragment for every line of code in the document.
-    func validateViewport() {
-        guard !entries.isEmpty, let textView, let layout = textView.textLayoutManager, let content = layout.textContentManager,
+    /// Checks the lines in the viewport not checked since their text was last invalidated, validates those with code
+    /// colors or outside Focus, and marks for display those and the lines in `invalidated`, which nothing else asks for
+    /// in a window in the background. Only those: enumerating the rest would make a layout fragment for every line in
+    /// the document.
+    func validateViewport(_ invalidated: [NSTextRange] = []) {
+        guard let textView, !entries.isEmpty || textView.focusRange != nil || !invalidated.isEmpty,
+            let layout = textView.textLayoutManager, let content = layout.textContentManager,
             let viewport = layout.textViewportLayoutController.viewportRange
         else { return }
-        let start = content.offset(from: content.documentRange.location, to: viewport.location)
-        let visible = NSRange(location: start, length: content.offset(from: viewport.location, to: viewport.endLocation))
         let origin = textView.textContainerOrigin
-        for entry in entries where !entry.spans.isEmpty {
-            guard let shown = textRange(NSIntersectionRange(entry.range, visible), in: content), !shown.isEmpty else { continue }
-            layout.enumerateTextLayoutFragments(from: shown.location) { fragment in
-                guard fragment.rangeInElement.location.compare(shown.endLocation) == .orderedAscending else { return false }
-                guard !colored.contains(fragment) else { return true }
+        layout.enumerateTextLayoutFragments(from: viewport.location) { fragment in
+            let element = fragment.rangeInElement
+            guard element.location.compare(viewport.endLocation) == .orderedAscending else { return false }
+            if !colored.contains(fragment) {
                 colored.add(fragment)
-                validate(layout, fragment)
-                textView.setNeedsDisplay(fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y))
-                return true
+                let start = content.offset(from: content.documentRange.location, to: element.location)
+                let range = NSRange(location: start, length: content.offset(from: element.location, to: element.endLocation))
+                let changes = textView.focusRange.map { NSIntersectionRange($0, range) != range } ?? false
+                    || entries.contains { !$0.spans.isEmpty && NSIntersectionRange($0.range, range).length > 0 }
+                if changes { validate(layout, fragment) }
+                if changes || invalidated.contains(where: element.intersects) {
+                    textView.setNeedsDisplay(fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y))
+                }
             }
+            return element.endLocation.compare(viewport.endLocation) == .orderedAscending
         }
     }
 

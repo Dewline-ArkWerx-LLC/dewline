@@ -84,6 +84,22 @@ private struct Editor {
         return resolved(color)
     }
 
+    /// The pixel of the glyphs of `range` farthest in color from the code well, as `view` draws them.
+    func farthestFromWell(_ range: NSRange) throws -> NSColor {
+        let glyphs = frame(range).integral
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: glyphs))
+        view.cacheDisplay(in: glyphs, to: bitmap)
+        let well = try #require(resolved(ThemeStore.shared.color(.codeBackground)))
+        var farthest = well
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), distance(pixel, well) > distance(farthest, well) else { continue }
+                farthest = pixel
+            }
+        }
+        return farthest
+    }
+
     /// Runs `edit` in its own undo group, as an event would.
     func edit(_ edit: () -> Void) {
         let undo = view.styler.undoManager
@@ -92,6 +108,10 @@ private struct Editor {
         edit()
         undo.endUndoGrouping()
     }
+}
+
+private func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+    abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
 }
 
 /// The rects `view` is marked for display in through `setNeedsDisplay(_:)`, until `stop()`.
@@ -183,21 +203,34 @@ struct CodeBlockTests {
         let ink = try #require(editor.resolved(ThemeStore.shared.color(.ink)))
         #expect(editor.renderedColor(at: pub.location) == keyword, "pub renders in \(String(describing: editor.renderedColor(at: pub.location)))")
         // The pixel farthest from the well's color is nearer the keyword's color than the code's ink.
-        let glyphs = editor.frame(pub).integral
-        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: glyphs))
-        view.cacheDisplay(in: glyphs, to: bitmap)
-        let well = try #require(editor.resolved(ThemeStore.shared.color(.codeBackground)))
-        func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
-            abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
-        }
-        var farthest = well
-        for y in 0..<bitmap.pixelsHigh {
-            for x in 0..<bitmap.pixelsWide {
-                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), distance(pixel, well) > distance(farthest, well) else { continue }
-                farthest = pixel
-            }
-        }
+        let farthest = try editor.farthestFromWell(pub)
         #expect(distance(farthest, keyword) < distance(farthest, ink), "pub draws in \(farthest), the keyword color \(keyword), the ink \(ink)")
+    }
+
+    /// Round 4: in Focus, code outside the caret's block takes the dim like any other text, also when it scrolls into
+    /// view, and code inside the caret's block keeps its colors, in its rendering attributes and in its pixels.
+    @Test func focusDimsCodeOutsideTheCaretsBlockAndColorsItInside() async throws {
+        let prose = (1...150).map { "Line \($0) of the prose above the code." }.joined(separator: "\n")
+        let editor = Editor(prose + "\n\n```rust\npub fn wait() -> Instant {\n    Instant::now()\n}\n```\n", caret: 0)
+        defer { editor.close() }
+        let view = editor.view
+        let highlights = view.styler.highlights
+        await waitForMain { highlights.entries.contains { !$0.spans.isEmpty } }
+        view.focusMode = true
+        let pub = NSRange(location: editor.find("pub"), length: 3)
+        try #require(!view.visibleRect.intersects(editor.frame(pub)), "the code shows before the scroll")
+        view.scrollRangeToVisible(pub)
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        let dim = try #require(editor.resolved(ThemeStore.shared.color(.syntax)))
+        let keyword = try #require(editor.resolved(ThemeStore.shared.color(.codeKeyword)))
+        let ink = try #require(editor.resolved(ThemeStore.shared.color(.ink)))
+        #expect(editor.renderedColor(at: pub.location) == dim, "with the caret above, pub renders in \(String(describing: editor.renderedColor(at: pub.location)))")
+        view.setSelectedRange(NSRange(location: pub.location, length: 0))
+        #expect(editor.renderedColor(at: pub.location) == keyword, "with the caret in the code, pub renders in \(String(describing: editor.renderedColor(at: pub.location)))")
+        let farthest = try editor.farthestFromWell(pub)
+        #expect(distance(farthest, keyword) < distance(farthest, ink), "pub draws in \(farthest), the keyword color \(keyword), the ink \(ink)")
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(editor.renderedColor(at: pub.location) == dim, "with the caret above again, pub renders in \(String(describing: editor.renderedColor(at: pub.location)))")
     }
 
     /// Item 6: a code well wider than the column starts at the text edge and grows right, its code `CodeFences.padding`

@@ -33,13 +33,14 @@ final class EditorTextView: CaretTextView {
     /// The hovered code block's language and Copy button.
     let codeBar = CodeBar()
     private var centering = false
-    private var dimmed = false
     /// A live resize changed the column, and the tables fit it when the resize ends.
     private var refitWaits = false
     /// Focus dims every block but the caret's.
     var focusMode = false {
         didSet { updateFocus() }
     }
+    /// The caret's block while Focus is on; the rendering attributes' validator dims the text outside it.
+    private(set) var focusRange: NSRange?
     /// Typewriter keeps the caret's line in the middle of the view.
     var typewriterMode = false {
         didSet {
@@ -221,11 +222,11 @@ final class EditorTextView: CaretTextView {
         styler.highlights.recolor()
     }
 
-    /// Colors the code lines a viewport layout adds after their spans arrived, which TextKit 2 validates no rendering
-    /// attributes for. Focus dims through the same attribute, which coloring would undo.
+    /// Colors the code lines a viewport layout adds after their spans arrived, and dims the lines outside Focus, which
+    /// TextKit 2 validates no rendering attributes for.
     override func textViewportLayoutControllerDidLayout(_ textViewportLayoutController: NSTextViewportLayoutController) {
         super.textViewportLayoutControllerDidLayout(textViewportLayoutController)
-        if !focusMode { styler.highlights.validateViewport() }
+        styler.highlights.validateViewport()
     }
 
     /// Live draws its bullets, boxes, rules and hangs in TextKit 2's layout fragments, which a switch to TextKit 1 drops;
@@ -297,10 +298,11 @@ final class EditorTextView: CaretTextView {
     }
 
     /// Centers the column at the measure, with margins of at least 32 pt; a narrower view fills. Code blocks and tables
-    /// wider than the column start at its edge and run right to the container's edge, 32 pt from the pane's right edge;
-    /// one wider than that room moves left by the excess, to 32 pt from the pane's left edge at most. Typewriter lets the
-    /// first and last lines scroll to the middle. Source mode's line numbers take the margin's left, and the text keeps
-    /// its x. Returns whether the column or the room beside it changed.
+    /// wider than the column start at its edge and run right to the container's edge, 32 pt from the pane's right edge.
+    /// A code block wider than that room moves left by the excess, to 32 pt from the pane's left edge at most; a table
+    /// wraps its columns in that room, and starts at the pane's margin only when its narrowest columns do not fit there.
+    /// Typewriter lets the first and last lines scroll to the middle. Source mode's line numbers take the margin's left,
+    /// and the text keeps its x. Returns whether the column or the room beside it changed.
     @discardableResult private func fitColumn(to width: CGFloat) -> Bool {
         // Code starts at the line numbers, room left for the margin rules of changes.
         if styler.code != nil {
@@ -920,24 +922,22 @@ final class EditorTextView: CaretTextView {
         replace(NSRange(location: above, length: caret.location - above), with: "")
     }
 
-    /// Dims, by color alone, the text outside the caret's block, without touching the storage.
+    /// Dims, by color alone, the text outside the caret's block, without touching the storage: the rendering attributes'
+    /// validator dims what lies outside `focusRange`, and a move validates again the text in one range but not the other.
     private func updateFocus() {
-        guard focusMode || dimmed, let layout = textLayoutManager, let content = layout.textContentManager else { return }
-        layout.removeRenderingAttribute(.foregroundColor, for: content.documentRange)
-        dimmed = false
         let length = textStorage?.length ?? 0
-        guard focusMode, length > 0 else { return }
-        dimmed = true
-        let caret = selectedRange().location
-        let focus = styler.map.blocks(in: NSRange(location: caret, length: 0)).first?.range
-            ?? textStorage!.mutableString.paragraphRange(for: NSRange(location: min(caret, length), length: 0))
-        let dim = ThemeStore.shared.color(.syntax)
-        for part in [NSRange(location: 0, length: focus.location), NSRange(location: NSMaxRange(focus), length: length - NSMaxRange(focus))] where part.length > 0 {
-            guard let start = content.location(content.documentRange.location, offsetBy: part.location),
-                let end = content.location(start, offsetBy: part.length), let range = NSTextRange(location: start, end: end)
-            else { continue }
-            layout.addRenderingAttribute(.foregroundColor, value: dim, for: range)
+        var focus: NSRange?
+        if focusMode, length > 0 {
+            let caret = selectedRange().location
+            focus = styler.map.blocks(in: NSRange(location: caret, length: 0)).first?.range
+                ?? textStorage!.mutableString.paragraphRange(for: NSRange(location: min(caret, length), length: 0))
         }
+        guard focus != focusRange else { return }
+        // No range stands for the whole note.
+        let whole = NSRange(location: 0, length: length)
+        let ends = [focusRange ?? whole, focus ?? whole].flatMap { [min($0.location, length), min(NSMaxRange($0), length)] }.sorted()
+        focusRange = focus
+        styler.highlights.invalidate([NSRange(location: ends[0], length: ends[1] - ends[0]), NSRange(location: ends[2], length: ends[3] - ends[2])].filter { $0.length > 0 })
     }
 
     /// Centers the caret's line after the event in hand has laid the text out. The view snaps there: edits and caret

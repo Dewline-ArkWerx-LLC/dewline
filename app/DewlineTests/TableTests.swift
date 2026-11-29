@@ -8,9 +8,9 @@ private struct Editor {
     let window: NSWindow
     let view: EditorTextView
 
-    init(_ text: String, caret: Int, width: CGFloat = 760) {
+    init(_ text: String, caret: Int, width: CGFloat = 760, height: CGFloat = 640) {
         let scrollView = EditorTextView.scrollView()
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = scrollView
         view = scrollView.documentView as! EditorTextView
@@ -96,6 +96,22 @@ private struct Editor {
     func pipeX(at location: Int) throws -> CGFloat {
         let font = try #require(view.textStorage!.attribute(.font, at: location, effectiveRange: nil) as? NSFont)
         return try glyphX(at: location) + NSAttributedString(string: "|", attributes: [.font: font]).size().width / 2
+    }
+
+    /// Each drawn cell's box in the view and the index of its row, by its text, in the table rows at `rows`.
+    func drawnCells(_ rows: [Int]) throws -> [String: (row: Int, box: NSRect)] {
+        let layout = try #require(view.textLayoutManager)
+        layout.ensureLayout(for: layout.documentRange)
+        var boxes: [String: (row: Int, box: NSRect)] = [:]
+        for (index, row) in rows.enumerated() {
+            let fragment = try #require(fragment(at: row) as? BlockFragment)
+            guard case .table(let rule) = fragment.line.role else { continue }
+            let origin = fragment.layoutFragmentFrame.origin
+            for cell in rule.cells {
+                boxes[cell.text.string] = (index, fragment.frame(of: cell).offsetBy(dx: view.textContainerOrigin.x + origin.x, dy: view.textContainerOrigin.y + origin.y))
+            }
+        }
+        return boxes
     }
 
     /// The x of a point in the view in `fragment`'s coordinates.
@@ -638,6 +654,120 @@ struct TableTests {
         #expect(rule.width > view.textContainer!.size.width)
         editor.place(0)
         #expect(drawn() == [true, true])
+    }
+
+    /// T7: in a table too wide for a 900 pt window, the caret's cell is text wrapping in its own column while 40
+    /// characters are typed into it. No other cell of its row or above moves, nor the row's top; the rows under it move
+    /// down only by what the cell's lines pass the row's height, once it outgrows its tallest neighbor. Find shows a word
+    /// it finds in the cell.
+    @Test func theCaretsCellInAWrappedTableIsTextInItsColumn() throws {
+        let note = Self.backoff + "\nAfter the table.\n"
+        let editor = Editor(note, caret: (note as NSString).range(of: "The table below").location, width: 900, height: 900)
+        let view = editor.view
+        let line = ThemeStore.shared.bodyLineHeight
+        var rows: [Int] { ["| Endpoint", "| `POST /v1/events`", "| `POST /v1/batch`"].map { editor.find($0).location } }
+        func drawn() throws -> [String: (row: Int, box: NSRect)] { try editor.drawnCells(rows) }
+        let cell = "retry with backoff, record the status code and the first 200 bytes of the body"
+        let before = try drawn()
+        try #require(before.count == 15, "the wide table draws \(before.count) cells at 900")
+        let column = try #require(before[cell]).box
+        let drawnRow = try #require(editor.fragment(at: rows[1]) as? BlockFragment)
+        let (top, height) = (try editor.lineBox(at: rows[1]).minY, drawnRow.layoutFragmentFrame.height - drawnRow.lineTop)
+        let after = try editor.lineBox(at: editor.find("After the table.").location).minY
+        editor.place(NSMaxRange(editor.find(cell)))
+        let added = " then retry the whole request once more."
+        for typed in 0...added.count {
+            if typed > 0 {
+                editor.edit { view.insertText(String(Array(added)[typed - 1]), replacementRange: view.selectedRange()) }
+            }
+            let now = try drawn()
+            let row = try #require(editor.fragment(at: rows[1]) as? BlockFragment)
+            let grown = max(CGFloat(row.textLineFragments.count) * line - height, 0)
+            if typed == 0 { #expect(grown == 0, "the cell's text sets \(row.textLineFragments.count) lines in a \(height) pt row") }
+            #expect(Set(now.keys) == Set(before.keys).subtracting([cell]), "drawn \(now.keys.sorted())")
+            for (text, (index, box)) in now {
+                let old = try #require(before[text]).box
+                let down = index > 1 ? grown : 0
+                #expect(
+                    abs(box.minX - old.minX) <= 0.5 && abs(box.minY - old.minY - down) <= 0.5 && abs(box.width - old.width) <= 0.5,
+                    "\(text) at \(box), drawn at \(old), \(typed) characters typed")
+            }
+            #expect(abs(try editor.lineBox(at: rows[1]).minY - top) <= 0.5, "the row's top, \(typed) characters typed")
+            let moved = try editor.lineBox(at: editor.find("After the table.").location).minY
+            #expect(abs(moved - after - grown) <= 0.5, "the text after the table at \(moved), \(after) before, \(typed) characters typed")
+        }
+        // The cell wraps in its column, on lines a line apart, its first glyph at the column's start.
+        let typed = editor.find(cell + added)
+        try #require(typed.location != NSNotFound)
+        let start = try editor.glyphX(at: typed.location)
+        #expect(abs(start - column.minX) <= 0.5, "the cell's text starts at \(start), its column at \(column.minX)")
+        let text = view.string as NSString
+        for at in typed.location..<NSMaxRange(typed) where text.character(at: at) != 0x20 {
+            let glyph = editor.frame(NSRange(location: at, length: 1))
+            #expect(glyph.minX >= column.minX - 0.5 && glyph.maxX <= column.maxX + 0.5, "\(text.substring(with: NSRange(location: at, length: 1))) at \(glyph), the column \(column)")
+        }
+        let row = try #require(editor.fragment(at: rows[1]) as? BlockFragment)
+        let tops = row.textLineFragments.map(\.typographicBounds.minY)
+        #expect(tops.count > Int(height / line) && zip(tops, tops.dropFirst()).allSatisfy { abs($1 - $0 - line) <= 0.5 }, "lines at \(tops)")
+        // Find selects a word in it, where it shows.
+        let pasteboard = NSPasteboard(name: .find)
+        let saved = pasteboard.string(forType: .string)
+        defer {
+            pasteboard.clearContents()
+            if let saved { pasteboard.setString(saved, forType: .string) }
+        }
+        func find(_ action: NSTextFinder.Action) {
+            let item = NSMenuItem()
+            item.tag = action.rawValue
+            view.performFindPanelAction(item)
+        }
+        let word = editor.find("status")
+        view.setSelectedRange(word)
+        find(.setSearchString)
+        editor.place(NSMaxRange(typed))
+        find(.nextMatch)
+        #expect(view.selectedRange() == word)
+        let found = editor.frame(word)
+        let bottom = top + CGFloat(tops.count) * line
+        #expect(
+            found.width > 10 && found.minX >= column.minX - 0.5 && found.maxX <= column.maxX + 0.5 && found.minY >= top - 0.5 && found.maxY <= bottom + 0.5,
+            "found at \(found), the cell in \(column.minX)...\(column.maxX) and \(top)...\(bottom)")
+    }
+
+    /// T7 in aligned columns: typing in the caret's cell of a wrapped table's centered column, then of its numeric
+    /// column, which aligns right, moves no other drawn cell by more than 0.5 pt.
+    @Test func typingInAnAlignedCaretsCellMovesNoOtherCell() throws {
+        let note = """
+            | Endpoint | Tries | Mode | Behavior on 5xx | Escalation when the subscriber stays down for more than an hour |
+            |---|---|:-:|---|---|
+            | `POST /v1/events` | 17 | backoff | retry with backoff, record the status code and the first 200 bytes of the body | page platform on-call, then email the subscriber's listed contact |
+            | `POST /v1/batch` | 3 | split | split the batch in half and retry each half | open a ticket in the ingest queue |
+
+            After the table.
+
+            """
+        let editor = Editor(note, caret: (note as NSString).range(of: "After").location, width: 900, height: 900)
+        let view = editor.view
+        var rows: [Int] { ["| Endpoint", "| `POST /v1/events`", "| `POST /v1/batch`"].map { editor.find($0).location } }
+        for (cell, added) in [("backoff", " now"), ("17", "45")] {
+            editor.place(editor.find("After").location)
+            let before = try editor.drawnCells(rows)
+            try #require(before.count == 15, "the wide table draws \(before.count) cells at 900")
+            editor.place(NSMaxRange(editor.find(cell)))
+            for typed in 0...added.count {
+                if typed > 0 {
+                    editor.edit { view.insertText(String(Array(added)[typed - 1]), replacementRange: view.selectedRange()) }
+                }
+                let now = try editor.drawnCells(rows)
+                #expect(Set(now.keys) == Set(before.keys).subtracting([cell]), "drawn \(now.keys.sorted())")
+                for (text, (_, box)) in now {
+                    let old = try #require(before[text]).box
+                    #expect(
+                        abs(box.minX - old.minX) <= 0.5 && abs(box.minY - old.minY) <= 0.5 && abs(box.width - old.width) <= 0.5,
+                        "\(text) at \(box), drawn at \(old), \(typed) characters typed in \(cell)")
+                }
+            }
+        }
     }
 
     @Test func tabAndShiftTabMoveBetweenCellsPastTheDelimiterRow() {

@@ -43,7 +43,7 @@ final class BlockLine: NSObject {
 /// A table line's rules, in points from its first column's start: the delimiter line's runs across the columns under the
 /// head (`across`) unless the caret shows its source, and a body row's hairline sits in the space above it. A line whose
 /// source starts with a pipe hangs that pipe `hang` left of the column. A row too wide for the text draws its cells,
-/// wrapped in their columns.
+/// wrapped in their columns, but the caret's: its text is `live`, laid out in its column, and the row draws its pipes.
 struct TableRule: Equatable {
     enum Kind {
         case head, delimiter, body
@@ -56,6 +56,9 @@ struct TableRule: Equatable {
     var kind = Kind.body
     var hang: CGFloat = 0
     var cells: [TableCell] = []
+    var pipes: [TableCell] = []
+    /// The caret's cell's text, from the paragraph's start.
+    var live: NSRange?
 }
 
 /// A cell drawn at `x`, `top` below its row's first line top, wrapped to `width`, all in points from its row's first
@@ -130,8 +133,8 @@ final class BlockFragment: NSTextLayoutFragment {
         case .collapsed: .zero
         case .table(let rule):
             super.renderingSurfaceBounds.union(CGRect(
-                x: min(textStart, 0), y: -1, width: tableStart + rule.width + 1 - min(textStart, 0), height: layoutFragmentFrame.height + 2
-            ))
+                x: min(textStart, tableStart, 0), y: -1, width: tableStart + rule.width + 1 - min(textStart, tableStart, 0), height: layoutFragmentFrame.height + 2
+            )).union(rule.pipes.reduce(.null) { $0.union(frame(of: $1)) })
         case .task: super.renderingSurfaceBounds
         case .summary(let line): CGRect(origin: .zero, size: CGSize(width: line.size().width + 16, height: layoutFragmentFrame.height))
         case .error:
@@ -209,9 +212,8 @@ final class BlockFragment: NSTextLayoutFragment {
                 rule.color.withAlphaComponent(0.6).setFill()
                 NSRect(x: left, y: ((point.y + lineTop / 2) / pixel).rounded(.down) * pixel, width: rule.width, height: pixel).fill()
             }
-            for cell in rule.cells {
-                let top = lineTop + cell.top
-                cell.text.draw(with: NSRect(x: left + cell.x, y: point.y + top, width: cell.width, height: layoutFragmentFrame.height - top), options: .usesLineFragmentOrigin)
+            for cell in rule.cells + rule.pipes {
+                cell.text.draw(with: frame(of: cell).offsetBy(dx: point.x, dy: point.y), options: .usesLineFragmentOrigin)
             }
             NSGraphicsContext.restoreGraphicsState()
         case .task(let task):
@@ -253,10 +255,18 @@ final class BlockFragment: NSTextLayoutFragment {
         return line.typographicBounds.minX + line.locationForCharacter(at: line.characterRange.location).x
     }
 
-    /// Where a table line's first column starts, in this fragment's coordinates: past its hanging pipe.
+    /// Where a table line's first column starts, in this fragment's coordinates: past its hanging pipe, and at the
+    /// column's start in a wrapped row laid out for the caret's cell, whose text starts in its column as the cell aligns.
     var tableStart: CGFloat {
         guard case .table(let rule) = line.role else { return textStart }
+        guard rule.live == nil else { return (textLayoutManager?.textContainer?.lineFragmentPadding ?? 0) - layoutFragmentFrame.minX }
         return textStart + rule.hang
+    }
+
+    /// A drawn table cell's box, in this fragment's coordinates: from its text's top to the fragment's foot.
+    func frame(of cell: TableCell) -> CGRect {
+        let top = lineTop + cell.top
+        return CGRect(x: tableStart + cell.x, y: top, width: cell.width, height: layoutFragmentFrame.height - top)
     }
 
     /// A task's box, in this fragment's coordinates: a 0.75 em square centered 0.75 em left of the item's text, on the

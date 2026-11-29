@@ -923,12 +923,14 @@ final class EditorTextView: CaretTextView {
     }
 
     /// Cmd-click follows a link, wikilink, embed, footnote or tag; a plain click follows a dewline: link. A click in the margin beside a foldable block folds or
-    /// unfolds it, but one on a heading's shown markers places the caret; a click on a task box toggles it and leaves the caret where it was.
+    /// unfolds it, but one on a heading's shown markers places the caret; a click on a task box toggles it and leaves the caret where it was; a click on a
+    /// wrapped table's drawn cell puts the caret at the end of its text.
     override func mouseDown(with event: NSEvent) {
         history.breakCoalescing()
         let point = convert(event.locationInWindow, from: nil)
         if event.modifierFlags.contains(.command) || link(at: point)?.url?.scheme?.lowercased() == "dewline", follow(at: point) { return }
         if let box = taskBox(at: point) { return toggleTask(at: box) }
+        if let end = drawnCellEnd(at: point) { return setSelectedRange(NSRange(location: end, length: 0)) }
         guard point.x < textContainerOrigin.x, let (block, _) = foldable(at: point),
             point.x < textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 0) - (shownHang(of: block) ?? 0)
         else { return super.mouseDown(with: event) }
@@ -939,6 +941,16 @@ final class EditorTextView: CaretTextView {
             fold(block)
         }
         needsDisplay = true
+    }
+
+    /// The end of the text of the table cell drawn at `point`, in this view's coordinates.
+    private func drawnCellEnd(at point: NSPoint) -> Int? {
+        guard !styler.showsSource, let layout = textLayoutManager, let content = layout.textContentManager else { return nil }
+        let inContainer = CGPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        guard let fragment = layout.textLayoutFragment(for: inContainer) as? BlockFragment, case .table(let rule) = fragment.line.role,
+            let cell = rule.cells.first(where: { fragment.frame(of: $0).offsetBy(dx: fragment.layoutFragmentFrame.minX, dy: fragment.layoutFragmentFrame.minY).contains(inContainer) })
+        else { return nil }
+        return content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location) + NSMaxRange(cell.source)
     }
 
     override func updateTrackingAreas() {
@@ -1218,7 +1230,13 @@ private final class Fragments: NSObject, NSTextLayoutManagerDelegate {
     func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, shouldBreakLineBefore location: any NSTextLocation, hyphenating: Bool) -> Bool {
         guard let content = textLayoutManager.textContentManager as? NSTextContentStorage, let storage = content.textStorage else { return true }
         let at = content.offset(from: content.documentRange.location, to: location)
-        guard at > 0, at < storage.length, (storage.attribute(.font, at: at, effectiveRange: nil) as? NSFont)?.pointSize ?? 1 < 1 else { return true }
+        guard at > 0, at < storage.length else { return true }
+        // A table row laid out for the caret's cell starts no line before the cell's text.
+        if let line = storage.attribute(.dewlineBlock, at: at, effectiveRange: nil) as? BlockLine, case .table(let rule) = line.role, let live = rule.live,
+            at <= storage.mutableString.paragraphRange(for: NSRange(location: at, length: 0)).location + live.location {
+            return false
+        }
+        guard (storage.attribute(.font, at: at, effectiveRange: nil) as? NSFont)?.pointSize ?? 1 < 1 else { return true }
         return [0x20, 0x09, 0x0A, 0x0D, 0xA0].contains(storage.mutableString.character(at: at - 1))
     }
 }

@@ -268,10 +268,11 @@ final class EditorTextView: CaretTextView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        let refit = fitColumn(to: newSize.width)
         // A folded stamp under the note's last block hangs below the text.
         super.setFrameSize(NSSize(width: newSize.width, height: max(newSize.height, marks.reach)))
-        if refit { refitTables() }
+        // The column fits the width the frame has now. Fitted before, its new container would reach NSTextView under
+        // the old frame, which sizes itself again at the old width and fits the column back to that.
+        if fitColumn(to: frame.width) { refitTables() }
     }
 
     override func viewDidEndLiveResize() {
@@ -279,11 +280,13 @@ final class EditorTextView: CaretTextView {
         if refitWaits { refitTables() }
     }
 
-    /// Fits each table to the column again; a live resize waits until it ends.
+    /// Fits each table to the column again and lays the viewport out, which a restyle inside a frame change leaves
+    /// without fragments to draw; a live resize waits until it ends.
     private func refitTables() {
         refitWaits = inLiveResize
         guard !inLiveResize, styler.code == nil, !styler.showsSource else { return }
         for range in styler.tables.ranges { styler.restyleNow(range) }
+        redrawViewport()
     }
 
     /// Centers the column at the measure, with margins of at least 32 pt; a narrower view fills. Code blocks and tables

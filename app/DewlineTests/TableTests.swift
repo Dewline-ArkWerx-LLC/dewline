@@ -880,7 +880,16 @@ struct TableTests {
         }
         let tables = editor.view.styler.tables
         let shortest = try height()
-        print("TableTests: the wide table at 900 is \(shortest) pt tall")
+        let held = try (2...4).map { cap in
+            tables.heads = cap...cap
+            for range in tables.ranges { editor.view.styler.restyleNow(range) }
+            return try height()
+        }
+        tables.heads = 2...4
+        for range in tables.ranges { editor.view.styler.restyleNow(range) }
+        let restored = try height()
+        #expect(held.allSatisfy { shortest <= $0 + 0.5 } && abs(restored - shortest) <= 0.5, "the table \(shortest) pt tall at 900, \(held) with its head held to 2, 3 and 4 lines")
+        print("TableTests: the wide table at 900 is \(shortest) pt tall, \(held) with its head held to 2, 3 and 4 lines")
         let delimiter = try #require(editor.fragment(at: editor.find("|---|---|---|---|---|").location) as? BlockFragment)
         let rule = editor.view.textContainerOrigin.y + delimiter.layoutFragmentFrame.minY + delimiter.lineTop + (line / 4).rounded()
         let endpoint = try #require(fit["Endpoint"]).box

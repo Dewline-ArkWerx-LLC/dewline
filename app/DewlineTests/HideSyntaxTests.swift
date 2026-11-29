@@ -246,8 +246,8 @@ struct HideSyntaxTests {
     }
 
     /// A code span's hidden backticks keep its chip's room past the code, 0.2 em, but none where the code opens a
-    /// paragraph's, an item's or a table cell's text, so its glyphs start on that edge, and 1 pt against punctuation that
-    /// hugs it. A reveal takes the kern off; hiding again puts the same one back.
+    /// paragraph's or an item's text, so its glyphs start on that edge, and 1 pt against punctuation that hugs it. A
+    /// reveal takes the kern off; hiding again puts the same one back.
     @Test func hiddenBackticksKernByTheirNeighbors() {
         let pad = MarkdownStyler.chipPad
         let cases: [(text: String, kerns: [CGFloat])] = [
@@ -255,7 +255,7 @@ struct HideSyntaxTests {
             ("A `code` span and “`quoted`”…", [pad, pad, 1, 1]),
             ("`code` leads.", [0, pad]),
             ("- `deliveries` table\n  - `id` field\n- [ ] `cargo test` passes", [0, pad, 0, pad, 0, pad]),
-            ("| `max_attempts` | 12 |\n|---|---|\n| `jitter` | 0.1 |", [0, pad, 0, pad]),
+            ("| `max_attempts` | 12 |\n|---|---|\n| `jitter` | 0.1 |", [pad, pad, pad, pad]),
         ]
         for (text, kerns) in cases {
             let source = text + "\n\nEnd\n"

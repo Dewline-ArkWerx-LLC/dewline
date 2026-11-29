@@ -42,10 +42,10 @@ final class BlockLine: NSObject {
 
 /// A table line's rules, in points from its first column's start: the delimiter line's runs across the columns under the
 /// head (`across`) unless the caret shows its source, a body row's hairline sits in the space above it, and the last
-/// body row's (`closes`) under it too. A line whose source starts with a pipe hangs that pipe `hang` left of the
-/// column. A table wider than the room right of the text edge starts `shift` left of it. A row too wide for the text
-/// draws its cells, wrapped in their columns, but the caret's: its text is `live`, laid out in its column, and the row
-/// draws its pipes.
+/// body row (`closes`) draws one like the head's under it. A line whose source starts with a pipe hangs that pipe
+/// `hang` left of the column. A table that takes the bleed starts `shift` left of the text edge. A row too wide for the
+/// text draws its cells, wrapped in their columns, but the caret's: its text is `live`, laid out in its column, and the
+/// row draws its pipes.
 struct TableRule: Equatable {
     enum Kind {
         case head, delimiter, body
@@ -147,13 +147,13 @@ final class BlockFragment: NSTextLayoutFragment {
         }
     }
 
-    /// A table line's text and pipes, and its rules, which run a chip's pad past the columns, the closing one a quarter
-    /// line below the row.
+    /// A table line's text and pipes, and its rules, which run from the first column to a chip's pad past the last, the
+    /// closing one a quarter line below the row.
     private func tableSurface(_ rule: TableRule) -> CGRect {
         let (pad, quarter) = MainActor.assumeIsolated { (MarkdownStyler.chipPad, ThemeStore.shared.bodyLineHeight / 4) }
-        let left = min(textStart, tableStart - pad, 0)
+        let left = min(textStart, tableStart, 0)
         return super.renderingSurfaceBounds.union(CGRect(
-            x: left, y: -1, width: tableStart + rule.width + pad + 1 - left, height: layoutFragmentFrame.height + (rule.closes ? quarter : 0) + 2
+            x: left, y: -1, width: tableStart + rule.width + pad + 1 - left, height: layoutFragmentFrame.height + (rule.closes ? quarter + 0.5 : 0) + 2
         )).union(rule.pipes.reduce(.null) { $0.union(frame(of: $1)) })
     }
 
@@ -212,20 +212,25 @@ final class BlockFragment: NSTextLayoutFragment {
             super.draw(at: point, in: context)
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-            // The rules run a chip's pad past the columns, over the ground of a code chip at a cell's edge.
-            let (pad, quarter) = MainActor.assumeIsolated { (MarkdownStyler.chipPad, ThemeStore.shared.bodyLineHeight / 4) }
-            let (left, width) = (point.x + tableStart - pad, rule.width + 2 * pad)
+            // The rules run from the first column to a chip's pad past the last, over the ground of a code chip at a
+            // cell's end.
+            let (pad, quarter, head) = MainActor.assumeIsolated { (MarkdownStyler.chipPad, ThemeStore.shared.bodyLineHeight / 4, ThemeStore.shared.color(.quoteRule)) }
+            let (left, width) = (point.x + tableStart, rule.width + pad)
             if rule.across {
                 rule.color.setFill()
                 let middle = ((textLineFragments.first?.typographicBounds.height ?? layoutFragmentFrame.height) / 2).rounded()
                 NSRect(x: left, y: point.y + lineTop + middle - 0.5, width: width, height: 1).fill()
             }
-            // One device pixel at the middle of the space above a body row, and a quarter line below the last.
-            let pixel = 1 / max(abs(context.convertToDeviceSpace(CGSize(width: 1, height: 1)).width), 1)
-            let hairlines = (rule.kind == .body && lineTop > 0 ? [point.y + lineTop / 2] : []) + (rule.closes ? [point.y + layoutFragmentFrame.height + quarter] : [])
-            rule.color.withAlphaComponent(0.6).setFill()
-            for y in hairlines {
-                NSRect(x: left, y: (y / pixel).rounded(.down) * pixel, width: width, height: pixel).fill()
+            // The head's rule a quarter line below the last row.
+            if rule.closes {
+                head.setFill()
+                NSRect(x: left, y: point.y + layoutFragmentFrame.height + quarter - 0.5, width: width, height: 1).fill()
+            }
+            // One device pixel at the middle of the space above a body row.
+            if rule.kind == .body, lineTop > 0 {
+                let pixel = 1 / max(abs(context.convertToDeviceSpace(CGSize(width: 1, height: 1)).width), 1)
+                rule.color.withAlphaComponent(0.6).setFill()
+                NSRect(x: left, y: ((point.y + lineTop / 2) / pixel).rounded(.down) * pixel, width: width, height: pixel).fill()
             }
             for cell in rule.cells + rule.pipes {
                 cell.text.draw(with: frame(of: cell).offsetBy(dx: point.x, dy: point.y), options: .usesLineFragmentOrigin)
@@ -259,8 +264,8 @@ final class BlockFragment: NSTextLayoutFragment {
         }
     }
 
-    /// A table line's leading pipe hangs left of its first column, and a table wider than the text column starts left
-    /// of it.
+    /// A table line's leading pipe hangs left of its first column, and a table that takes the bleed starts left of the
+    /// text edge.
     override var leadingPadding: CGFloat {
         guard case .table(let rule) = line.role else { return super.leadingPadding }
         return -rule.hang - rule.shift

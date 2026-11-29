@@ -97,6 +97,47 @@ private struct Rhythm {
         return try #require(union).offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
     }
 
+    /// The frame of every paragraph's layout fragment, by the paragraph's start.
+    func frames() throws -> [(at: Int, frame: NSRect)] {
+        let string = view.string as NSString
+        var frames: [(at: Int, frame: NSRect)] = []
+        var at = 0
+        while at < string.length {
+            frames.append((at, try fragment(at: at)))
+            at = NSMaxRange(string.paragraphRange(for: NSRange(location: at, length: 0)))
+        }
+        return frames
+    }
+
+    /// The characters of each line the paragraph holding `index` lays out, in the text.
+    func lines(of index: Int) throws -> [NSRange] {
+        let (fragment, _) = try laidOut(index)
+        let content = try #require(view.textLayoutManager?.textContentManager)
+        let start = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+        return fragment.textLineFragments.map { NSRange(location: start + $0.characterRange.location, length: $0.characterRange.length) }
+    }
+
+    /// Where CoreText sets each glyph of the line holding `index`, by character, from its origin to its advance, in the
+    /// view: a kern is in its character's advance.
+    func glyphs(around index: Int) throws -> [Int: (minX: CGFloat, maxX: CGFloat)] {
+        let (fragment, line) = try laidOut(index)
+        let content = try #require(view.textLayoutManager?.textContentManager)
+        let start = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location) + line.characterRange.location
+        let left = view.textContainerOrigin.x + fragment.layoutFragmentFrame.minX + line.typographicBounds.minX
+        var glyphs: [Int: (minX: CGFloat, maxX: CGFloat)] = [:]
+        for run in CTLineGetGlyphRuns(CTLineCreateWithAttributedString(line.attributedString.attributedSubstring(from: line.characterRange))) as! [CTRun] {
+            let count = CTRunGetGlyphCount(run)
+            var positions = [CGPoint](repeating: .zero, count: count)
+            var advances = [CGSize](repeating: .zero, count: count)
+            var indices = [CFIndex](repeating: 0, count: count)
+            CTRunGetPositions(run, CFRange(), &positions)
+            CTRunGetAdvances(run, CFRange(), &advances)
+            CTRunGetStringIndices(run, CFRange(), &indices)
+            for k in 0..<count { glyphs[start + indices[k]] = (left + positions[k].x, left + positions[k].x + advances[k].width) }
+        }
+        return glyphs
+    }
+
     /// Restyles the whole text at the selection and describes the first attribute that changed, if any did.
     func restyleChanges() -> String? {
         let storage = view.textStorage!
@@ -202,9 +243,12 @@ struct TextRhythmTests {
             }
         }
         // With the caret on the heading its markers show in their own room; hung by their width, they move left of the
-        // column's edge and the heading's text starts on it.
+        // column's edge and the heading's text starts on it. The styler's own hang comes off first, so the hand-set one
+        // is the only one.
         let head = lines[0].at
         editor.place(head + 3)
+        storage.removeAttribute(.dewlineHang, range: string.paragraphRange(for: NSRange(location: head, length: 0)))
+        editor.settle()
         let edge = editor.view.textContainerOrigin.x + (editor.view.textContainer?.lineFragmentPadding ?? 0)
         let shown = (0...3).map { editor.firstRect(NSRange(location: head + $0, length: 0)).minX }
         let width = shown[3] - shown[0]
@@ -264,6 +308,72 @@ struct TextRhythmTests {
         }
     }
 
+    /// R3: after a paragraph, each level takes its line box and its space above, and half a line below. H5 sets 13 pt
+    /// small caps and H6 italic in ink2, the other levels the heading color; tracking sits on the text, not the markers.
+    @Test func eachHeadingLevelTakesItsLineAndItsSpace() throws {
+        let store = ThemeStore.shared
+        try #require(store.bodySize == 16 && store.lineHeight == 1.5, "the defaults")
+        let boxes: [CGFloat] = [36, 30, 24, 24, 24, 24]
+        let above: [CGFloat] = [48, 42, 36, 24, 24, 24]
+        for level in 1...6 {
+            let markers = String(repeating: "#", count: level) + " "
+            let text = "Text.\n\n\(markers)Head\n\nText."
+            let editor = try Rhythm(text)
+            defer { editor.close() }
+            let storage = try #require(editor.view.textStorage)
+            let head = editor.at(markers + "Head")
+            let content = head + level + 1
+            let previous = try editor.line(at: 0)
+            let line = try editor.line(at: content)
+            let next = try editor.line(at: (text as NSString).range(of: "Text.", options: .backwards).location)
+            #expect(abs(line.height - boxes[level - 1]) <= 0.5, "H\(level): its line is \(line.height) pt")
+            #expect(abs(line.minY - previous.maxY - above[level - 1]) <= 0.5, "H\(level): \(line.minY - previous.maxY) pt above it")
+            #expect(abs(next.minY - line.maxY - 12) <= 0.5, "H\(level): \(next.minY - line.maxY) pt below it")
+            let color = storage.attribute(.foregroundColor, at: content, effectiveRange: nil) as? NSColor
+            #expect(color == store.color(level == 6 ? .ink2 : .heading), "H\(level) in \(String(describing: color))")
+            let kern = store.heading(level).kern
+            #expect((storage.attribute(.kern, at: content, effectiveRange: nil) as? CGFloat ?? 0) == kern, "H\(level): its text's tracking")
+            #expect(storage.attribute(.kern, at: head, effectiveRange: nil) == nil, "H\(level): its markers' tracking")
+            let font = try #require(storage.attribute(.font, at: content, effectiveRange: nil) as? NSFont)
+            switch level {
+            case 5:
+                // Small caps shape every letter of "Head" to other glyphs than the plain semibold face.
+                func glyphs(_ font: NSFont) -> [CGGlyph] {
+                    let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Head", attributes: [.font: font]))
+                    return (CTLineGetGlyphRuns(line) as! [CTRun]).flatMap { run in
+                        var glyphs = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
+                        CTRunGetGlyphs(run, CFRange(), &glyphs)
+                        return glyphs
+                    }
+                }
+                let plain = Faces.font(store.bodyFace, size: 13, weight: .semibold)
+                #expect(font.pointSize == 13 && font.familyName == plain.familyName, "H5 is \(font)")
+                let (small, letters) = (glyphs(font), glyphs(plain))
+                #expect(small.count == 4 && zip(small, letters).allSatisfy { $0 != $1 }, "H5 shapes \(small), the plain face \(letters)")
+                #expect(abs(kern - 0.06 * 13) < 0.001, "H5 tracks \(kern)")
+            case 6:
+                #expect(font.pointSize == 16 && font.fontDescriptor.symbolicTraits.contains(.italic), "H6 is \(font)")
+            default:
+                break
+            }
+        }
+    }
+
+    /// R3b: a heading right under a heading sits 18 pt below it, with a blank line between them or none, and the text
+    /// under the second 12 pt below that.
+    @Test func aHeadingUnderAHeadingSitsCloseToIt() throws {
+        try #require(ThemeStore.shared.bodySize == 16 && ThemeStore.shared.lineHeight == 1.5, "the defaults")
+        for (text, second) in [("## A\n### B\nText", "### B"), ("##### A\n\n###### B\nText", "###### B")] {
+            let editor = try Rhythm(text)
+            defer { editor.close() }
+            let first = try editor.line(at: editor.at("A"))
+            let under = try editor.line(at: editor.at(second) + second.utf16.count - 1)
+            let body = try editor.line(at: editor.at("Text"))
+            #expect(abs(under.minY - first.maxY - 18) <= 0.5, "\(text.debugDescription): \(under.minY - first.maxY) pt between the headings")
+            #expect(abs(body.minY - under.maxY - 12) <= 0.5, "\(text.debugDescription): \(body.minY - under.maxY) pt under the second")
+        }
+    }
+
     /// R4: a heading that starts the note takes no space above it: its line starts at the container's top inset.
     @Test func aHeadingThatStartsTheNoteSitsAtTheInset() throws {
         let editor = try Rhythm("# Title\n\nText.")
@@ -271,6 +381,69 @@ struct TextRhythmTests {
         let title = try editor.line(at: 2)
         #expect(editor.view.textContainerInset.height == 24)
         #expect(abs(title.minY - editor.view.textContainerOrigin.y) <= 0.5, "the title's line starts at \(title.minY)")
+    }
+
+    /// R5: the caret arriving on a heading and leaving it changes its markers' color and nothing else: no fragment
+    /// moves, the text keeps its x on the column's edge, and the markers' carets sit in the margin left of it in both
+    /// states. A heading that wraps starts its next line on the edge and ends within the measure.
+    @Test func aHeadingsMarkersShowInTheMargin() throws {
+        do {
+            let text = "Text.\n\n## Head\n\nText.\n"
+            let editor = try Rhythm(text)
+            defer { editor.close() }
+            let storage = try #require(editor.view.textStorage)
+            let string = text as NSString
+            let head = editor.at("## Head")
+            let edge = editor.view.textContainerOrigin.x + (editor.view.textContainer?.lineFragmentPadding ?? 0)
+            let hang = try #require(storage.attribute(.dewlineHang, at: head, effectiveRange: nil) as? CGFloat)
+            var starts: [Int] = []
+            var at = 0
+            while at < string.length {
+                starts.append(at)
+                at = NSMaxRange(string.paragraphRange(for: NSRange(location: at, length: 0)))
+            }
+            let frames = try starts.map { try editor.fragment(at: $0) }
+            let keys: [NSAttributedString.Key] = [
+                .font, .foregroundColor, .backgroundColor, .paragraphStyle, .underlineStyle, .strikethroughStyle, .kern,
+                .dewlineMarkerFont, .dewlineBlock, .dewlineQuote, .dewlineHang, .dewlineRule, .dewlineListMarker, .dewlineSkip,
+            ]
+            for (state, caret, color) in [("shown", head + 5, ThemeStore.shared.color(.ink3)), ("hidden", 0, NSColor.clear)] {
+                let before = NSAttributedString(attributedString: storage)
+                editor.place(caret)
+                for (start, (old, new)) in zip(starts, zip(frames, try starts.map { try editor.fragment(at: $0) })) {
+                    #expect(abs(new.minX - old.minX) <= 0.5 && abs(new.minY - old.minY) <= 0.5 && abs(new.height - old.height) <= 0.5, "\(state): the fragment at \(start) moved from \(old) to \(new)")
+                }
+                let carets = (0...3).map { editor.firstRect(NSRange(location: head + $0, length: 0)).minX }
+                #expect(abs(carets[3] - edge) <= 0.5, "\(state): the text starts at \(carets[3]), the edge at \(edge)")
+                #expect(abs(carets[0] - (edge - hang)) <= 0.5 && carets[..<3].allSatisfy { $0 < edge }, "\(state): the markers' carets \(carets[..<3]), the edge at \(edge)")
+                var changed: [(key: NSAttributedString.Key, at: Int)] = []
+                for offset in 0..<storage.length {
+                    let (old, new) = (before.attributes(at: offset, effectiveRange: nil), storage.attributes(at: offset, effectiveRange: nil))
+                    changed += keys.filter { old[$0] as? NSObject != new[$0] as? NSObject }.map { (key: $0, at: offset) }
+                }
+                #expect(changed.map(\.at) == [head, head + 1, head + 2] && changed.allSatisfy { $0.key == .foregroundColor }, "\(state): \(changed)")
+                #expect(storage.attribute(.foregroundColor, at: head, effectiveRange: nil) as? NSColor == color, "\(state): the markers' color")
+            }
+        }
+        let words = "## A heading long enough to wrap twice in this column, since every word of it is set in the heading face"
+        let wrapped = try Rhythm("Text.\n\n\(words)\n\nText.\n")
+        defer { wrapped.close() }
+        let edge = wrapped.view.textContainerOrigin.x + (wrapped.view.textContainer?.lineFragmentPadding ?? 0)
+        let layout = try #require(wrapped.view.textLayoutManager)
+        let content = try #require(layout.textContentManager)
+        let start = wrapped.at(words)
+        let location = try #require(content.location(content.documentRange.location, offsetBy: start))
+        layout.ensureLayout(for: NSTextRange(location: location))
+        let fragment = try #require(layout.textLayoutFragment(for: location))
+        try #require(fragment.textLineFragments.count >= 2, "the heading wraps")
+        let measure = ThemeStore.shared.measure
+        for (number, line) in fragment.textLineFragments.enumerated() {
+            let range = NSRange(location: start + line.characterRange.location, length: line.characterRange.length)
+            let ink = (wrapped.view.string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rect = wrapped.firstRect(NSRange(location: range.location, length: (ink as NSString).length))
+            if number > 0 { #expect(abs(rect.minX - edge) <= 0.5, "line \(number) starts at \(rect.minX), the edge at \(edge)") }
+            #expect(rect.maxX <= edge + measure + 0.5, "line \(number) ends at \(rect.maxX), past the measure's \(edge + measure)")
+        }
     }
 
     /// R6: Return at the end of a paragraph makes a fresh line, a line tall with the caret as tall at its top, and moves
@@ -368,6 +541,201 @@ struct TextRhythmTests {
         for (old, new) in zip(composing, committed) {
             #expect(abs(new.minY - old.minY) <= 0.5 && abs(new.height - old.height) <= 0.5, "the commit moved \(old) to \(new)")
         }
+    }
+
+    /// R7: a list sits half a line below the paragraph above it, with a blank line between them or none.
+    @Test func aListSitsHalfALineBelowAParagraph() throws {
+        let line = ThemeStore.shared.bodyLineHeight
+        for text in ["Para.\n- a\n- b", "Para.\n\n- a\n- b"] {
+            let editor = try Rhythm(text)
+            defer { editor.close() }
+            let paragraph = try editor.line(at: 0)
+            let item = try editor.line(at: editor.at("- a"))
+            #expect(abs(item.minY - paragraph.maxY - line / 2) <= 0.5, "\(text.debugDescription): \(item.minY - paragraph.maxY) pt above the list")
+        }
+    }
+
+    /// R8: a code block's well leaves V between its edge and the glyphs of its first and last lines, its code starts at
+    /// the inset quote and callout text start at, and the caret on its opening fence moves no line.
+    @Test func codeSitsInTheMiddleOfItsWell() throws {
+        let store = ThemeStore.shared
+        try #require(store.bodySize == 16 && store.lineHeight == 1.5, "the defaults")
+        let text = "> A crash sends the event again.\n\n> [!warning] Deploy order\n> Run the migration first.\n\n```rust\npub fn next(attempt: u32) -> u32 {\n    attempt + 1\n}\n```\n\nAfter.\n"
+        let editor = try Rhythm(text, caret: text.utf16.count)
+        defer { editor.close() }
+        let storage = try #require(editor.view.textStorage)
+        let code = editor.at("pub fn")
+        let last = editor.at("}\n```")
+        let well = try #require(storage.attribute(.dewlineCode, at: code, effectiveRange: nil) as? CodeWell)
+        var whole = NSRange()
+        storage.attribute(.dewlineCode, at: code, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
+        let drawn = editor.view.codeWell(
+            well, top: editor.firstRect(NSRange(location: whole.location, length: 0)), bottom: editor.firstRect(NSRange(location: NSMaxRange(whole) - 1, length: 0))
+        )
+        let font = try #require(storage.attribute(.font, at: code, effectiveRange: nil) as? NSFont)
+        let top = try #require(editor.view.baseline(at: code)) - font.ascender
+        let bottom = try #require(editor.view.baseline(at: last)) - font.descender
+        let (above, below) = (top - drawn.minY, drawn.maxY - bottom)
+        #expect(abs(above - below) <= 1, "\(above) pt over the code, \(below) pt under it")
+        #expect(abs(above - 15.5) <= 1 && abs(below - 15.5) <= 1, "\(above) pt over the code, \(below) pt under it")
+        let edge = editor.view.textContainerOrigin.x + (editor.view.textContainer?.lineFragmentPadding ?? 0)
+        for start in [code, editor.at("A crash"), editor.at("Run the")] {
+            let x = editor.firstRect(NSRange(location: start, length: 1)).minX - edge
+            #expect(abs(x - store.inset) <= 0.5, "the text at \(start) starts at \(x)")
+        }
+        let frames = try editor.frames()
+        editor.place(editor.at("```rust") + 3)
+        #expect((storage.attribute(.font, at: editor.at("rust"), effectiveRange: nil) as? NSFont)?.pointSize ?? 0 > 1, "the fence shows")
+        for ((start, old), (_, new)) in zip(frames, try editor.frames()) {
+            #expect(abs(new.minY - old.minY) <= 0.5 && abs(new.height - old.height) <= 0.5, "the fragment at \(start) moved from \(old) to \(new)")
+        }
+    }
+
+    /// R9: a callout's well leaves V between its edge and the glyphs of its first and last lines, half a line between it
+    /// and the text around it, and the inset between its lines' ends and its right edge.
+    @Test func aCalloutsWellPadsItsText() throws {
+        let store = ThemeStore.shared
+        try #require(store.bodySize == 16 && store.lineHeight == 1.5, "the defaults")
+        let body = String(repeating: "Run the migration before the new worker starts, or it fails its first claim. ", count: 3)
+        let text = "Above.\n\n> [!warning] Deploy order\n> \(body)\n\nBelow.\n"
+        let editor = try Rhythm(text, caret: text.utf16.count)
+        defer { editor.close() }
+        let storage = try #require(editor.view.textStorage)
+        let title = editor.at("Deploy")
+        var whole = NSRange()
+        storage.attribute(.dewlineCallout, at: title, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
+        let well = editor.view.calloutWell(
+            top: editor.firstRect(NSRange(location: whole.location, length: 0)), bottom: editor.firstRect(NSRange(location: NSMaxRange(whole) - 1, length: 0))
+        )
+        let end = NSMaxRange(whole) - 2
+        let (head, tail) = try (#require(storage.attribute(.font, at: title, effectiveRange: nil) as? NSFont), #require(storage.attribute(.font, at: end, effectiveRange: nil) as? NSFont))
+        let top = try #require(editor.view.baseline(at: title)) - head.ascender
+        let bottom = try #require(editor.view.baseline(at: end)) - tail.descender
+        #expect(abs(top - well.minY - 15.5) <= 1 && abs(well.maxY - bottom - 15.5) <= 1, "\(top - well.minY) pt over the text, \(well.maxY - bottom) pt under it")
+        let above = try editor.line(at: 0)
+        let after = try editor.line(at: editor.at("Below."))
+        #expect(abs(well.minY - above.maxY - 12) <= 0.5 && abs(after.minY - well.maxY - 12) <= 0.5, "\(well.minY - above.maxY) pt above the well, \(after.minY - well.maxY) pt below it")
+        let lines = try editor.lines(of: title) + editor.lines(of: editor.at("Run the"))
+        #expect(lines.count >= 3, "the callout's body wraps")
+        for line in lines {
+            let ink = (editor.view.string as NSString).substring(with: line).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+            let rect = editor.firstRect(NSRange(location: line.location, length: (ink as NSString).length))
+            #expect(rect.maxX <= well.maxX - store.inset + 0.5, "the line at \(line.location) ends at \(rect.maxX), the well at \(well.maxX)")
+        }
+    }
+
+    /// R10: a thematic break is a 1 pt rule 4 em wide, centered on the column at its line's middle, half a line from the
+    /// text around it; the caret on its line shows its characters instead and moves no line.
+    @Test func aThematicBreakIsACenteredRule() throws {
+        let store = ThemeStore.shared
+        let text = "Above.\n\n---\n\nBelow.\n"
+        let editor = try Rhythm(text)
+        defer { editor.close() }
+        let storage = try #require(editor.view.textStorage)
+        let at = editor.at("---")
+        #expect(storage.attribute(.dewlineRule, at: at, effectiveRange: nil) != nil)
+        #expect(storage.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor == NSColor.clear)
+        let line = try editor.line(at: at)
+        let rule = editor.view.rule(on: editor.firstRect(NSRange(location: at, length: 0)))
+        let padding = editor.view.textContainer?.lineFragmentPadding ?? 0
+        let center = editor.view.textContainerOrigin.x + padding + ((editor.view.textContainer?.column ?? 0) - 2 * padding) / 2
+        #expect(rule.height == 1 && abs(rule.width - 4 * store.bodySize) <= 0.5, "the rule is \(rule)")
+        #expect(abs(rule.midX - center) <= 0.5 && abs(rule.midY - line.midY) <= 0.5, "the rule \(rule) on the line \(line), the column's center at \(center)")
+        let above = try editor.line(at: 0)
+        let below = try editor.line(at: editor.at("Below."))
+        let half = store.bodyLineHeight / 2
+        #expect(abs(line.minY - above.maxY - half) <= 0.5 && abs(below.minY - line.maxY - half) <= 0.5, "\(line.minY - above.maxY) pt above, \(below.minY - line.maxY) below")
+        let frames = try editor.frames()
+        editor.place(at + 1)
+        #expect(storage.attribute(.dewlineRule, at: at, effectiveRange: nil) == nil, "the caret's rule is not drawn")
+        #expect(storage.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor == store.color(.syntax))
+        for ((start, old), (_, new)) in zip(frames, try editor.frames()) {
+            #expect(abs(new.minY - old.minY) <= 0.5 && abs(new.height - old.height) <= 0.5, "the fragment at \(start) moved from \(old) to \(new)")
+        }
+        editor.place(0)
+        #expect(storage.attribute(.dewlineRule, at: at, effectiveRange: nil) != nil, "the rule is back")
+        #expect(editor.restyleChanges() == nil)
+    }
+
+    /// R11: a code span's chip stands 3 pt past its first and last glyphs and over their ascenders and descenders, in
+    /// the room its hidden backticks keep, so the word spaces on each side keep their full width outside it.
+    @Test func aCodeSpansChipStandsClearOfItsGlyphs() throws {
+        let store = ThemeStore.shared
+        try #require(store.bodySize == 16, "the default size")
+        let text = "a `code` b\n"
+        let editor = try Rhythm(text, caret: text.utf16.count)
+        defer { editor.close() }
+        let storage = try #require(editor.view.textStorage)
+        let (open, close) = (editor.at("`code"), editor.at("` b"))
+        for backtick in [open, close] {
+            #expect(storage.attribute(.kern, at: backtick, effectiveRange: nil) as? CGFloat == 3, "the hidden backtick at \(backtick)")
+        }
+        let chips = editor.view.codeChips(in: NSRange(location: 0, length: storage.length)).filter { !$0.button }
+        try #require(chips.count == 1, "\(chips)")
+        let chip = chips[0].rect
+        let glyphs = try editor.glyphs(around: open + 1)
+        let (first, last) = try (#require(glyphs[open + 1]), #require(glyphs[close - 1]))
+        let (before, after) = try (#require(glyphs[open - 1]), #require(glyphs[close + 1]))
+        #expect(chip.minX <= first.minX - 3 + 0.5 && chip.maxX >= last.maxX + 3 - 0.5, "the chip \(chip) around \(first.minX) to \(last.maxX)")
+        #expect(chip.minX >= before.maxX - 0.5 && chip.maxX <= after.minX + 0.5, "the chip \(chip) between the spaces at \(before.maxX) and \(after.minX)")
+        let space = NSAttributedString(string: " ", attributes: [.font: store.bodyFont]).size().width
+        #expect(abs(before.maxX - before.minX - space) <= 0.5 && abs(after.maxX - after.minX - space) <= 0.5, "the spaces are \(before) and \(after)")
+        let font = try #require(storage.attribute(.font, at: open + 1, effectiveRange: nil) as? NSFont)
+        let baseline = try #require(editor.view.baseline(at: open + 1))
+        #expect(chip.minY <= baseline - font.ascender && chip.maxY >= baseline - font.descender, "the chip \(chip) over the baseline at \(baseline)")
+        editor.place(open + 2)
+        for backtick in [open, close] {
+            #expect(storage.attribute(.kern, at: backtick, effectiveRange: nil) == nil, "the shown backtick at \(backtick)")
+        }
+        #expect(editor.restyleChanges() == nil)
+    }
+
+    /// A folded section draws no callout well, thematic break rule or code chip for the text it hides.
+    @Test func aFoldDrawsNothingItHides() throws {
+        let text = "# A\n\n> [!note] Title\n> Body.\n\n---\n\nSome `code` here.\n\n# B\n"
+        let editor = try Rhythm(text)
+        defer { editor.close() }
+        let all = NSRange(location: 0, length: try #require(editor.view.textStorage).length)
+        let line: (Int) -> NSRect = { editor.firstRect(NSRange(location: $0, length: 0)) }
+        #expect(editor.view.callouts(in: all, line: line).count == 1)
+        #expect(editor.view.rules(in: all, line: line).count == 1)
+        #expect(editor.view.codeChips(in: all).filter { !$0.button }.count == 1)
+        editor.view.foldBlock(nil)
+        editor.settle()
+        try #require(editor.view.styler.folds.count == 1, "the section under A folds")
+        #expect(editor.view.callouts(in: all, line: line).isEmpty, "a folded callout's well")
+        #expect(editor.view.rules(in: all, line: line).isEmpty, "a folded break's rule")
+        #expect(editor.view.codeChips(in: all).isEmpty, "a folded code span's chip")
+    }
+
+    /// 5.11: a caret proposed inside a run marked `.dewlineSkip` moves past it the way it moved; a run that starts its
+    /// line takes the line's start with it and one that ends its line the line's end. Selections and Source pass.
+    @Test func theCaretSkipsMarkedRuns() throws {
+        let text = "abXXcd\n  ef\ngh  \nij\n"
+        let editor = try Rhythm(text)
+        defer { editor.close() }
+        let storage = try #require(editor.view.textStorage)
+        let runs = [NSRange(location: 2, length: 2), NSRange(location: 7, length: 2), NSRange(location: 14, length: 2)]
+        for run in runs { storage.addAttribute(.dewlineSkip, value: true, range: run) }
+        for (from, right, to) in [(2, true, 4), (4, false, 2), (6, true, 9), (9, false, 6), (14, true, 17), (17, false, 14)] {
+            editor.place(from)
+            if right { editor.view.moveRight(nil) } else { editor.view.moveLeft(nil) }
+            #expect(editor.view.selectedRange() == NSRange(location: to, length: 0), "\(right ? "Right" : "Left") from \(from)")
+        }
+        let styler = editor.view.styler
+        func proposed(_ from: Int, _ to: NSRange) -> [NSRange] {
+            styler.textView(editor.view, willChangeSelectionFromCharacterRanges: [NSValue(range: NSRange(location: from, length: 0))], toCharacterRanges: [NSValue(range: to)])
+                .map(\.rangeValue)
+        }
+        #expect(proposed(0, NSRange(location: 3, length: 0)) == [NSRange(location: 4, length: 0)])
+        #expect(proposed(5, NSRange(location: 3, length: 0)) == [NSRange(location: 2, length: 0)])
+        #expect(proposed(0, NSRange(location: 3, length: 2)) == [NSRange(location: 3, length: 2)], "a selection passes")
+        editor.place(2)
+        editor.view.moveRightAndModifySelection(nil)
+        #expect(editor.view.selectedRange() == NSRange(location: 2, length: 1), "an extended selection passes")
+        editor.view.toggleSource(nil)
+        for run in runs { storage.addAttribute(.dewlineSkip, value: true, range: run) }
+        #expect(proposed(0, NSRange(location: 3, length: 0)) == [NSRange(location: 3, length: 0)], "Source passes")
     }
 
     /// R12: at the end of a note that ends in a blank line, the caret is a line tall, and typing there moves nothing

@@ -66,9 +66,21 @@ private struct Lists {
         view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: range, actualRange: nil)), from: nil)
     }
 
-    /// Where the character at `index` starts, from the column's text edge.
-    func x(_ index: Int) -> CGFloat {
-        rect(NSRange(location: index, length: 1)).minX - edge
+    /// Where CoreText sets the glyph of the character at `index`, from the column's text edge. A kern on the character
+    /// before it is in that character's advance; the caret's place between the two splits it in half.
+    func x(_ index: Int) throws -> CGFloat {
+        let (fragment, origin, start) = try fragment(at: index)
+        let line = try #require(fragment.textLineFragments.first { NSLocationInRange(index - start, $0.characterRange) })
+        let offset = index - start - line.characterRange.location
+        for run in CTLineGetGlyphRuns(CTLineCreateWithAttributedString(line.attributedString.attributedSubstring(from: line.characterRange))) as! [CTRun] {
+            let count = CTRunGetGlyphCount(run)
+            var positions = [CGPoint](repeating: .zero, count: count)
+            var indices = [CFIndex](repeating: 0, count: count)
+            CTRunGetPositions(run, CFRange(), &positions)
+            CTRunGetStringIndices(run, CFRange(), &indices)
+            if let glyph = indices.firstIndex(of: offset) { return origin.x + line.typographicBounds.minX + positions[glyph].x - edge }
+        }
+        throw Unset(index: index)
     }
 
     /// The layout fragment holding the character at `index`, its origin in the view, and where its paragraph starts.
@@ -92,11 +104,11 @@ private struct Lists {
     }
 
     /// Where the first character of `range` past its blanks starts, from the column's text edge.
-    func textX(_ range: NSRange) -> CGFloat {
+    func textX(_ range: NSRange) throws -> CGFloat {
         let text = view.string as NSString
         var at = range.location
         while at < NSMaxRange(range), [0x20, 0x09].contains(text.character(at: at)) { at += 1 }
-        return x(at)
+        return try x(at)
     }
 
     /// What the layout fragment holding `index` draws left of `limit` in the view, drawn at 4 pixels a point: the
@@ -155,6 +167,11 @@ private struct Lists {
     }
 }
 
+/// A character CoreText sets no glyph for.
+private struct Unset: Error {
+    let index: Int
+}
+
 /// Runs `body` with `face` as the body face, in the test host's own defaults, and puts the face back after it.
 @MainActor
 private func withBodyFace(_ face: String, _ body: () throws -> Void) rethrows {
@@ -189,7 +206,7 @@ struct ListLayoutTests {
             var line = head.utf16.count
             for (indent, item) in zip(indents, items) {
                 let content = line + indent.utf16.count + (item.item as NSString).range(of: " ").location + 1
-                let x = editor.x(content)
+                let x = try editor.x(content)
                 #expect(abs(x - CGFloat(item.depth) * step) <= 0.5, "\(unit.debugDescription): \(item.item) at depth \(item.depth) starts at \(x)")
                 line += indent.utf16.count + item.item.utf16.count + 1
             }
@@ -214,7 +231,7 @@ struct ListLayoutTests {
             let lines = try editor.lines(of: start)
             try #require(lines.count >= 2, "the paragraph at \(start) wraps")
             for (number, line) in lines.enumerated().dropFirst(from) {
-                let x = editor.textX(line.range)
+                let x = try editor.textX(line.range)
                 #expect(abs(x - CGFloat(depth) * step) <= 0.5, "line \(number) of the paragraph at \(start) starts at \(x)")
             }
         }
@@ -248,12 +265,13 @@ struct ListLayoutTests {
                 }
                 #expect(face == "Seravek" ? tabular : font == store.bodyFont, "\(face): \(step.prefix(3)) is set in \(font)")
                 #expect(storage.attribute(.foregroundColor, at: number.location, effectiveRange: nil) as? NSColor == store.color(.ink2))
-                let box = editor.rect(number).offsetBy(dx: -editor.edge, dy: 0)
-                let starts = editor.x(NSMaxRange(number) + 1)
-                if box.width <= room + 0.5 {
-                    #expect(abs(box.maxX - room) <= 0.5 && abs(starts - text) <= 0.5, "\(face): \(step.prefix(3)) ends at \(box.maxX), its text at \(starts)")
+                // The blank after the number starts where its period ends.
+                let (left, right) = try (editor.x(number.location), editor.x(NSMaxRange(number)))
+                let starts = try editor.x(NSMaxRange(number) + 1)
+                if right - left <= room + 0.5 {
+                    #expect(abs(right - room) <= 0.5 && abs(starts - text) <= 0.5, "\(face): \(step.prefix(3)) ends at \(right), its text at \(starts)")
                 } else {
-                    #expect(abs(box.minX) <= 0.5 && abs(starts - (box.maxX + text - room)) <= 0.5, "\(face): \(step.prefix(3)) spans \(box), its text at \(starts)")
+                    #expect(abs(left) <= 0.5 && abs(starts - (right + text - room)) <= 0.5, "\(face): \(step.prefix(3)) spans \(left) to \(right), its text at \(starts)")
                 }
             }
         }
@@ -337,20 +355,22 @@ struct ListLayoutTests {
             defer { editor.close() }
             let storage = try #require(editor.view.textStorage)
             for (bullet, labels) in [("Bullet", ["Open", "Done"]), ("Nested bullet", ["Nested open", "Nested done"])] {
-                let sibling = editor.x(editor.at(bullet))
+                let sibling = try editor.x(editor.at(bullet))
                 for label in labels {
                     let at = editor.at(label)
                     let checked = label.lowercased().hasSuffix("done")
                     #expect(storage.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor == store.color(checked ? .ink2 : .ink), "\(face): \(label)'s color")
-                    let x = editor.x(at)
+                    let x = try editor.x(at)
                     #expect(abs(x - sibling) <= 0.5, "\(face): \(label) starts at \(x), \(bullet) at \(sibling)")
                     // The box's character: `[`, it, `]` and a blank come before the label.
                     let box = at - 3
                     editor.edit { editor.view.toggleTask(at: box) }
-                    #expect(abs(editor.x(at) - x) <= 0.5, "\(face): \(label) moved from \(x) to \(editor.x(at)) when its box toggled")
+                    let toggled = try editor.x(at)
+                    #expect(abs(toggled - x) <= 0.5, "\(face): \(label) moved from \(x) to \(toggled) when its box toggled")
                     editor.place(box)
                     #expect(storage.attribute(.dewlineBlock, at: box, effectiveRange: nil) == nil, "\(face): \(label)'s box shows its source")
-                    #expect(abs(editor.x(at) - x) <= 0.5, "\(face): \(label) moved from \(x) to \(editor.x(at)) with the caret in its brackets")
+                    let revealed = try editor.x(at)
+                    #expect(abs(revealed - x) <= 0.5, "\(face): \(label) moved from \(x) to \(revealed) with the caret in its brackets")
                     editor.place(storage.length)
                     editor.edit { editor.view.toggleTask(at: box) }
                 }
@@ -371,13 +391,14 @@ struct ListLayoutTests {
         editor.view.moveLeft(nil)
         #expect(editor.view.selectedRange() == NSRange(location: editor.at("\n    - Claim"), length: 0), "Left from the marker")
         editor.place(storage.length)
-        let start = editor.rect(NSRange(location: claim, length: 1))
-        try editor.click(at: NSPoint(x: start.minX - 30, y: start.midY))
+        let line = editor.rect(NSRange(location: claim, length: 1))
+        try editor.click(at: NSPoint(x: editor.edge + editor.x(claim) - 30, y: line.midY))
         #expect(editor.view.selectedRange() == NSRange(location: claim, length: 0), "the click")
         #expect(storage.attribute(.foregroundColor, at: claim - 2, effectiveRange: nil) as? NSColor != NSColor.clear, "the marker shows")
         editor.type("x")
         #expect(editor.view.string == "- Worker\n    - xClaim a batch of 100\n\nEnd.\n")
         #expect(storage.attribute(.dewlineListMarker, at: claim - 2, effectiveRange: nil) as? Int == 2, "the line is still an item")
-        #expect(abs(editor.x(claim) - 2 * ThemeStore.shared.listStep) <= 0.5, "x starts the item's text, at \(editor.x(claim))")
+        let typed = try editor.x(claim)
+        #expect(abs(typed - 2 * ThemeStore.shared.listStep) <= 0.5, "x starts the item's text, at \(typed)")
     }
 }

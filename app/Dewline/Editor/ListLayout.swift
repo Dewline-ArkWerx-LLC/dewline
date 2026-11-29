@@ -86,26 +86,38 @@ enum ListLayout {
                 run.length += 3
                 while NSMaxRange(run) < end, [0x20, 0x09].contains(string.character(at: NSMaxRange(run))) { run.length += 1 }
             }
+            /// `range`'s advance on the line, with its last character's pair kerning with the one after it.
+            func advance(_ range: NSRange) -> CGFloat {
+                guard NSMaxRange(range) < end else { return measure(range) }
+                let next = NSRange(location: NSMaxRange(range), length: 1)
+                return measure(NSUnionRange(range, next)) - measure(next)
+            }
             // Where the marker starts and the text after it.
             let start: CGFloat
             var textStart = textX
             if task {
-                start = max(level, textX - measure(run))
+                start = max(level, textX - advance(run))
             } else if isBullet(at: item.range.location, in: string) {
-                start = textX - (0.75 * em).rounded() - measure(marker) / 2
+                start = textX - (0.75 * em).rounded() - advance(marker) / 2
                 styled.addAttribute(.dewlineListMarker, value: depth, range: marker)
             } else {
                 if let font = styled.attribute(.font, at: item.range.location, effectiveRange: nil) as? NSFont {
                     styled.addAttributes([.font: store.tabular(font), .foregroundColor: store.color(.ink2)], range: marker)
                 }
-                let width = measure(marker)
+                let width = advance(marker)
                 let gap = (0.375 * em).rounded()
                 start = max(level, textX - gap - width)
                 textStart = start + width + gap
             }
-            let blank = NSMaxRange(run) - 1
-            if blank >= markerEnd, [0x20, 0x09].contains(string.character(at: blank)) {
-                styled.addAttribute(.kern, value: textStart - start - measure(run), range: NSRange(location: blank, length: 1))
+            // The run's blanks take the kern that starts the text at textStart. A kern takes a character's advance down to
+            // zero and no further, so a run wider than its room gives up its blanks' room, the last blank's first.
+            var kern = textStart - start - advance(run)
+            let box = task ? NSRange(location: item.content.location, length: 3) : NSRange(location: NSNotFound, length: 0)
+            for at in stride(from: NSMaxRange(run) - 1, through: markerEnd, by: -1) where kern != 0 && !NSLocationInRange(at, box) {
+                guard [0x20, 0x09].contains(string.character(at: at)) else { continue }
+                let part = kern > 0 ? kern : max(kern, -advance(NSRange(location: at, length: 1)))
+                styled.addAttribute(.kern, value: part, range: NSRange(location: at, length: 1))
+                kern -= part
             }
             // An indented item's marker is no caret stop either, so a click left of its text lands in it; an empty one's
             // keeps its stops, so the caret can stand where its text will start.

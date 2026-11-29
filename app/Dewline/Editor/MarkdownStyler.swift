@@ -562,7 +562,7 @@ extension MarkdownStyler {
             }
             Constructs.style(block, lines: lines, in: styled, source: source)
             let spans = Self.styled(block, at: offset, in: styled.mutableString)
-            let starts = Self.textStarts(of: block, at: offset, in: styled.mutableString)
+            let starts = Self.textStarts(of: block, at: offset)
             for span in spans {
                 switch span.kind {
                 case .strong:
@@ -780,8 +780,8 @@ extension MarkdownStyler {
         case (.paragraph, .paragraph?) where top == location: wanted = 0
         case (.heading, .heading?): wanted = 0.75 * line
         case (.heading(let level), _): wanted = store.heading(level).spaceAbove
-        case (.tableHead, .heading?): wanted = line / 2
-        case (.tableHead, _), (_, .tableHead?), (_, .tableRow?): wanted = line
+        case (_, .tableHead?), (_, .tableRow?): wanted = line
+        case (.tableHead, _): wanted = line / 2
         // A quote, callout or code block right under one of them stands a line off it, so the two frames read apart.
         case (_, let before?) where [.quote, .callout, .code].contains(kind) && [.quote, .callout, .code].contains(before): wanted = line
         default: wanted = line / 2
@@ -860,8 +860,8 @@ extension MarkdownStyler {
         return merged
     }
 
-    /// Shows or hides `span`'s markers in `storage`, where `starts` holds the offsets at which its block's items', task
-    /// labels' and table cells' text starts.
+    /// Shows or hides `span`'s markers in `storage`, where `starts` holds the offsets at which its block's table cells'
+    /// text starts.
     private func mark(_ span: SyntaxSpan, revealed: Bool, in storage: NSMutableAttributedString, starts: Set<Int>) {
         for marker in span.markers {
             if span.kind == .item {
@@ -906,35 +906,22 @@ extension MarkdownStyler {
     }
 
     /// The room code span `span`'s hidden backtick `marker` keeps for its chip, in `text`: none where the code opens a
-    /// paragraph's text or text at one of `starts`, so its glyphs start on that edge; 1 pt inside an opening bracket or
-    /// quote and before closing punctuation; else the chip's pad.
+    /// table cell's text at one of `starts`, so its glyphs start on that edge; 1 pt inside an opening bracket or quote
+    /// and before closing punctuation; else the chip's pad, which keeps the chip of code that opens a paragraph's or an
+    /// item's text inside that text's edge.
     private func chipKern(_ marker: NSRange, of span: SyntaxSpan, in text: NSString, starts: Set<Int>) -> CGFloat {
         guard marker.location == span.range.location else {
             let after = NSMaxRange(marker)
             return after < text.length && Self.closers.contains(text.character(at: after)) ? 1 : Self.chipPad
         }
         let at = marker.location
-        guard at > 0, ![0x0A, 0x0D].contains(text.character(at: at - 1)), !starts.contains(at) else { return 0 }
-        return Self.openers.contains(text.character(at: at - 1)) ? 1 : Self.chipPad
+        guard !starts.contains(at) else { return 0 }
+        return at > 0 && Self.openers.contains(text.character(at: at - 1)) ? 1 : Self.chipPad
     }
 
-    /// The offsets at which `block`'s items', task labels' and table cells' text starts, at the block's `offset` in
-    /// `text`.
-    private static func textStarts(of block: BlockMap.Block, at offset: Int, in text: NSString) -> Set<Int> {
-        var starts = Set<Int>()
-        for token in block.spans {
-            switch token.kind {
-            case .item, .tableCell: starts.insert(offset + token.content.location)
-            // A task's label starts past its box and the blanks after it.
-            case .taskBox:
-                let end = offset + NSMaxRange(token.range)
-                var at = end
-                while at < text.length, [0x20, 0x09].contains(text.character(at: at)) { at += 1 }
-                if at > end { starts.insert(at) }
-            default: break
-            }
-        }
-        return starts
+    /// The offsets at which `block`'s table cells' text starts, at the block's `offset`.
+    private static func textStarts(of block: BlockMap.Block, at offset: Int) -> Set<Int> {
+        Set(block.spans.filter { $0.kind == .tableCell }.map { offset + $0.content.location })
     }
 
     /// Sets each quote line's `> ` in the quote's indent, so its text stays put while they show. A callout's title line
@@ -998,7 +985,7 @@ extension MarkdownStyler {
         for span in hide.sorted(by: { $0.range.location < $1.range.location }) {
             let blocks = span.kind == .inlineCode ? map.blocks(in: NSRange(location: span.range.location, length: 0)) : []
             let starts = blocks.reduce(into: Set<Int>()) { starts, block in
-                let at = found[block.range.location] ?? Self.textStarts(of: block, at: block.range.location, in: storage.mutableString)
+                let at = found[block.range.location] ?? Self.textStarts(of: block, at: block.range.location)
                 found[block.range.location] = at
                 starts.formUnion(at)
             }

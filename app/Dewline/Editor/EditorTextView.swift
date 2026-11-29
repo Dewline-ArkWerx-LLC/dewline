@@ -409,8 +409,9 @@ final class EditorTextView: CaretTextView {
 
     /// The chips `drawCodeChips` fills in `visible`, line by line, in the view. A code span's chip runs `chipPad` past
     /// the glyphs that show, from 1 pt over the code's ascender to 1 pt under its descender; hidden, its backticks are
-    /// kerned to make room for it. A caret after a kerned character stands inside its kern, so a hidden span's chip runs
-    /// from `chipPad` less its opening backticks' kerns before their start to the end of its code, and `chipPad` on.
+    /// kerned to make room for it. A caret after a kerned character stands in the middle of its kern, so a hidden
+    /// span's chip starts `chipPad` left of its code's first glyph, half its last opening backtick's kern past the caret
+    /// at its code, and runs to its code's end and `chipPad` on, whatever kern the character before the span takes.
     func codeChips(in visible: NSRange) -> [(rect: NSRect, button: Bool)] {
         let storage = textStorage!
         let text = storage.mutableString
@@ -422,21 +423,24 @@ final class EditorTextView: CaretTextView {
             var code = range
             while !button, code.length > 0, text.character(at: NSMaxRange(code) - 1) == 0x60 { code.length -= 1 }
             let hidden = !button && (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0 < 1
-            let drawn = hidden ? NSRange(location: range.location, length: NSMaxRange(code) - range.location) : range
-            guard code.length > 0, let font = storage.attribute(.font, at: NSMaxRange(code) - 1, effectiveRange: nil) as? NSFont,
+            var drawn = range
+            var opening: CGFloat = 0
+            if hidden {
+                drawn = code
+                while drawn.length > 0, text.character(at: drawn.location) == 0x60 {
+                    opening = storage.attribute(.kern, at: drawn.location, effectiveRange: nil) as? CGFloat ?? 0
+                    drawn = NSRange(location: drawn.location + 1, length: drawn.length - 1)
+                }
+            }
+            guard code.length > 0, drawn.length > 0, let font = storage.attribute(.font, at: NSMaxRange(code) - 1, effectiveRange: nil) as? NSFont,
                 let start = content.location(content.documentRange.location, offsetBy: drawn.location),
                 let end = content.location(start, offsetBy: drawn.length), let segments = NSTextRange(location: start, end: end)
             else { return }
             let pad = MarkdownStyler.chipPad
-            var opening: CGFloat = 0
-            for at in range.location..<NSMaxRange(code) {
-                guard hidden, text.character(at: at) == 0x60 else { break }
-                opening += storage.attribute(.kern, at: at, effectiveRange: nil) as? CGFloat ?? 0
-            }
             var first = true
             layout.enumerateTextSegments(in: segments, type: .standard, options: []) { _, frame, baseline, _ in
                 guard frame.width >= 0.5 else { return true }
-                let (left, right, rise): (CGFloat, CGFloat, CGFloat) = button ? (LinkCards.buttonPad, 0, 5) : (first && hidden ? pad - opening : pad, pad, 1)
+                let (left, right, rise): (CGFloat, CGFloat, CGFloat) = button ? (LinkCards.buttonPad, 0, 5) : (first && hidden ? pad - opening / 2 : pad, pad, 1)
                 first = false
                 let chip = NSRect(
                     x: frame.minX - left, y: frame.minY + baseline - font.ascender - rise, width: frame.width + left + right,

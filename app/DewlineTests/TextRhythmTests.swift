@@ -556,6 +556,26 @@ struct TextRhythmTests {
         }
     }
 
+    /// A table sits half a line under the paragraph, list or heading that leads into it and a line under a table, and
+    /// the block after a table a line under its last row, line box to line box.
+    @Test func aTableSitsHalfALineUnderItsLeadIn() throws {
+        let line = ThemeStore.shared.bodyLineHeight
+        let table = "| a | b |\n|---|---|\n| 1 | 2 |\n"
+        let cases: [(text: String, above: String, below: String, gap: CGFloat)] = [
+            ("Lead-in.\n\n" + table, "Lead-in.", "| a |", line / 2),
+            ("- An item.\n\n" + table, "- An item.", "| a |", line / 2),
+            (table + "\n| c | d |\n|---|---|\n| 3 | 4 |\n", "| 1 |", "| c |", line),
+            (table + "\nAfter.\n", "| 1 |", "After.", line),
+            ("## Head\n\n" + table, "## Head", "| a |", line / 2),
+        ]
+        for (text, above, below, gap) in cases {
+            let editor = try Rhythm(text, caret: text.utf16.count)
+            defer { editor.close() }
+            let (top, bottom) = try (editor.line(at: editor.at(above)), editor.line(at: editor.at(below)))
+            #expect(abs(bottom.minY - top.maxY - gap) <= 0.5, "\(text.debugDescription): \(bottom.minY - top.maxY) pt from \(above) to \(below)")
+        }
+    }
+
     /// R8: a code block's well leaves V between its edge and the glyphs of its first and last lines, its code starts at
     /// the inset quote and callout text start at, and the caret on its opening fence moves no line.
     @Test func codeSitsInTheMiddleOfItsWell() throws {

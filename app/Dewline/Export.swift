@@ -215,8 +215,8 @@ enum Export {
         li + li { margin-top: calc(var(--L) / 6); }
         li > ul, li > ol { margin: calc(var(--L) / 6) 0 0; }
         blockquote { padding-left: \(px(store.inset)); border-left: 2px solid var(--quoteRule); color: var(--ink2); }
-        table { margin: var(--L) 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-        :is(h1, h2, h3, h4, h5, h6) + table { margin-top: calc(var(--L) / 2); }
+        table { margin: calc(var(--L) / 2) 0 var(--L); border-collapse: collapse; font-variant-numeric: tabular-nums; }
+        table + table { margin-top: var(--L); }
         th { font-weight: 600; border: 0; border-bottom: 1px solid var(--quoteRule); padding: 0 0 calc(var(--L) / 4); }
         td { border: 0; border-top: 0.5px solid var(--rule); padding: calc(var(--L) / 4) 0; }
         tr:last-child > td { padding-bottom: 0; }

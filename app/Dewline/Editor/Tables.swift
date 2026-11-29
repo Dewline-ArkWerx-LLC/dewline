@@ -5,14 +5,16 @@ import AppKit
 /// left of the first column, and the caret's row only shows its pipes. The delimiter line is a half line holding the rule
 /// under the head, and shows its dashes in their columns to a caret on it. Body rows stand half a line apart, a hairline
 /// between them. A column left unaligned whose body cells are all numbers aligns right.
-/// Columns are as wide as their widest cell. A table wider than the text column breaks out evenly into both margins, up
-/// to `bleed` on each side. A table wider than that wraps: each column wants its widest body cell, or its head's least
-/// width when that is wider, so a long head wraps in its column; a column that wants no more than an even share of the
-/// room left keeps what it wants, and the rest share what is left in proportion to what they want, never below their
-/// least widths (a cell of 12 characters or fewer, else its longest word or the longest part of a code span between its
-/// blanks). Its rows draw their cells wrapped in their columns, but the caret's row lays out the caret's cell as text in
-/// its column. While the selection is in the table, its columns only widen and its rows never switch between one line
-/// and wrapped.
+/// Columns are as wide as their widest cell. A table starts at the text edge and runs right to the container's edge; a
+/// wider one takes what it overflows from the left margin, up to `bleed`. A table wider than that wraps: each column
+/// wants its widest body cell, or its head's least width when that is wider, so a long head wraps in its column; a
+/// column that wants no more than an even share of the room left keeps what it wants, and the rest share what is left in
+/// proportion to what they want, never below their least widths (a cell of 12 characters or fewer, else its longest
+/// word or the longest part of a code span between its blanks, and a head no narrower than sets it in 3 lines). A head
+/// still taller than every body cell then takes width from the columns whose body cells have lines to spare. Its rows
+/// draw their cells wrapped in their columns, a code span breaking only at its blanks, but the caret's row lays out the
+/// caret's cell as text in its column. While the selection is in the table, its columns only widen and its rows never
+/// switch between one line and wrapped.
 @MainActor
 final class Tables {
     enum Alignment {
@@ -34,7 +36,7 @@ final class Tables {
     /// The table holding the selection, by its head's location, its column widths, whether its rows wrap, and the width
     /// they were fit in.
     private var active: (head: Int, widths: [CGFloat], wraps: Bool, available: CGFloat)?
-    /// The text column's width, and the room a table may take from each margin beside it.
+    /// The text column's width, and the room a table may take from the margin left of it.
     var prose = CGFloat.greatestFiniteMagnitude
     var bleed: CGFloat = 0
     /// The delimiter line's font for a body font and line height.
@@ -154,9 +156,8 @@ final class Tables {
         let measured = lines.map { line in line.cells.prefix(count).map { styled.attributedSubstring(from: $0.content).size().width } }
         let natural = (0..<count).map { column in (measured.map { $0.count > column ? $0[column] : 0 }.max() ?? 0).rounded(.up) }
         let gap = (body.pointSize * 1.5).rounded()
-        // The text column and the bleed on each side of it, and no further right than `width` from where the shift left
-        // starts the table.
-        let available = min(prose + 2 * bleed, width + bleed)
+        // All the room right of the text edge, then the bleed left of it.
+        let available = width + bleed
         let room = available - gap * CGFloat(count - 1)
         // While the selection is in the table its fit holds: one-line columns only widen, wrapped ones keep their widths.
         let range = NSRange(location: table.head.range.location - offset, length: max(NSMaxRange(headToken.range), NSMaxRange(lines.last!.token)) - (table.head.range.location - offset))
@@ -169,10 +170,15 @@ final class Tables {
         } else {
             wraps = available > 0 && natural.reduce(0, +) > room
             if wraps {
-                let narrowest = lines.map { line in
-                    line.cells.prefix(count).map { cell in
+                let drawn = lines.map { line in
+                    line.cells.prefix(count).enumerated().map { Self.cell(styled.attributedSubstring(from: $1.content), aligned[$0]) }
+                }
+                let narrowest = lines.enumerated().map { index, line in
+                    line.cells.prefix(count).enumerated().map { column, cell in
                         let code = line.code.filter { NSIntersectionRange($0.range, cell.content) == $0.range }
-                        return Self.least(styled.attributedSubstring(from: cell.content), code: code.map { NSRange(location: $0.range.location - cell.content.location, length: $0.range.length) })
+                        let least = Self.least(styled.attributedSubstring(from: cell.content), code: code.map { NSRange(location: $0.range.location - cell.content.location, length: $0.range.length) })
+                        // A head holds to 3 lines.
+                        return index == 0 ? max(least, Self.width(drawn[0][column], lines: 3)) : least
                     }
                 }
                 var least = (0..<count).map { column in narrowest.map { $0.count > column ? $0[column] : 0 }.max() ?? 0 }
@@ -182,7 +188,7 @@ final class Tables {
                 let wanted = (0..<count).map { column in
                     max((measured.dropFirst().map { $0.count > column ? $0[column] : 0 }.max() ?? 0).rounded(.up), narrowest[0].count > column ? narrowest[0][column] : 0)
                 }
-                widths = Self.fit(wanted, least: least, into: room)
+                widths = Self.balance(Self.fit(wanted, least: least, into: room), cells: drawn, least: least)
             }
         }
         if inside {
@@ -194,8 +200,9 @@ final class Tables {
         var starts: [CGFloat] = [0]
         for width in widths.dropLast() { starts.append(starts.last! + width + gap) }
         let total = starts.last! + widths.last!
-        // A table wider than the text column takes half its excess from each margin, up to the bleed.
-        let shift = min(max((total - prose) / 2, 0), bleed).rounded()
+        // A table wider than the room right of the text edge takes what it overflows from the left margin, up to the
+        // bleed.
+        let shift = min(max(total - width, 0), bleed).rounded()
         let lineHeight = store.bodyLineHeight
         let place = { (part: NSRange, cells: [(range: NSRange, content: NSRange)], measured: [CGFloat], aligned: [Alignment], font: NSFont, shown: Bool) in
             Self.place(part, cells: cells, measured: measured, aligned: aligned, starts: starts, widths: widths, gap: gap,
@@ -236,6 +243,8 @@ final class Tables {
             let before = index > 1 ? lineHeight / 2 : 0
             let kind: TableRule.Kind = index == 0 ? .head : .body
             let color = store.color(index == 0 ? .quoteRule : .rule)
+            // The last body row closes the table.
+            let closes = index > 0 && index == lines.count - 1
             if wraps {
                 var cells = row.cells.prefix(count).enumerated().map { column, cell in
                     let drawn = Self.cell(styled.attributedSubstring(from: cell.content), aligned[column])
@@ -253,7 +262,7 @@ final class Tables {
                     styled.addAttributes([.font: MarkdownStyler.hiddenFont, .foregroundColor: NSColor.clear], range: row.range)
                     styled.removeAttribute(.dewlineCodeChip, range: row.range)
                     styled.addAttribute(.paragraphStyle, value: store.paragraphStyle(lineHeight: height, before: before), range: paragraph)
-                    styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, shift: shift, cells: cells))), range: paragraph)
+                    styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, shift: shift, cells: cells, closes: closes))), range: paragraph)
                     continue
                 }
                 // The caret's cell is text in its column, and the row's other cells stay drawn.
@@ -283,14 +292,14 @@ final class Tables {
                 cells.remove(at: live)
                 let rule = TableRule(
                     width: total, across: false, color: color, kind: kind, shift: shift, cells: cells, pipes: pipes,
-                    live: NSRange(location: content.location - paragraph.location, length: content.length))
+                    live: NSRange(location: content.location - paragraph.location, length: content.length), closes: closes)
                 styled.addAttribute(.dewlineBlock, value: BlockLine(.table(rule)), range: paragraph)
                 continue
             }
             styled.addAttribute(.paragraphStyle, value: store.paragraphStyle(lineHeight: lineHeight, before: before), range: paragraph)
             let cells = Array(row.cells.prefix(count))
             let hang = place(row.range, cells, measured[index], aligned, body, shown)
-            styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, hang: hang, shift: shift))), range: paragraph)
+            styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, hang: hang, shift: shift, closes: closes))), range: paragraph)
         }
     }
 
@@ -489,6 +498,53 @@ final class Tables {
         return widths.map { ($0 ?? 0).rounded(.down) }
     }
 
+    /// `widths` with width moved to a head cell, of `cells` as drawn, that is taller than every body cell: a line's
+    /// worth at a time, from the column whose tallest body cell has the most lines to spare under the tallest, while that
+    /// column keeps its `least` width, its body cells no taller than the tallest and its head shorter than the one it
+    /// gives to.
+    private static func balance(_ widths: [CGFloat], cells: [[NSAttributedString]], least: [CGFloat]) -> [CGFloat] {
+        guard let head = cells.first, head.count == widths.count else { return widths }
+        let line = ThemeStore.shared.bodyLineHeight
+        var widths = widths
+        func tallest(_ column: Int, at width: CGFloat) -> CGFloat {
+            cells.dropFirst().map { $0.count > column ? height($0[column], width) : 0 }.max() ?? 0
+        }
+        while true {
+            let rows = widths.indices.map { tallest($0, at: widths[$0]) }.max() ?? 0
+            let heads = widths.indices.map { height(head[$0], widths[$0]) }
+            guard let tall = heads.indices.max(by: { heads[$0] < heads[$1] }), heads[tall] > rows + 0.5 else { break }
+            let lines = Int((heads[tall] / line).rounded())
+            guard lines > 1 else { break }
+            let need = width(head[tall], lines: lines - 1) - widths[tall]
+            let donors = widths.indices.filter { column in
+                let narrower = widths[column] - need
+                return column != tall && narrower >= least[column] && tallest(column, at: narrower) <= rows + 0.5
+                    && height(head[column], narrower) <= heads[tall] - line + 0.5
+            }
+            guard need > 0, let donor = donors.min(by: { tallest($0, at: widths[$0]) < tallest($1, at: widths[$1]) }) else { break }
+            widths[donor] -= need
+            widths[tall] += need
+        }
+        return widths
+    }
+
+    /// The narrowest whole width at which `text` sets in `lines` lines or fewer.
+    private static func width(_ text: NSAttributedString, lines: Int) -> CGFloat {
+        let tallest = CGFloat(lines) * ThemeStore.shared.bodyLineHeight + 0.5
+        let natural = text.size().width.rounded(.up)
+        var (low, high) = ((natural / CGFloat(lines)).rounded(.down), natural)
+        while high - low > 1 {
+            let middle = ((low + high) / 2).rounded(.down)
+            if height(text, middle) <= tallest { high = middle } else { low = middle }
+        }
+        return high
+    }
+
+    /// The height `text` draws at `width`.
+    private static func height(_ text: NSAttributedString, _ width: CGFloat) -> CGFloat {
+        text.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).height
+    }
+
     /// The narrowest a cell draws: all of it when it has 12 characters or fewer, else its longest word or the longest part
     /// of a code span between its blanks: a path in code breaks at no slash.
     private static func least(_ cell: NSAttributedString, code: [NSRange]) -> CGFloat {
@@ -511,16 +567,30 @@ final class Tables {
     /// A blank between a number and a unit of 1 to 3 letters.
     private static let unit = try! NSRegularExpression(pattern: "(?<=[0-9]) (?=\\p{L}{1,3}(?!\\p{L}))")
 
-    /// A cell's text, aligned for drawing in its column, its code spans on their background and a number on the line of
-    /// its unit.
+    /// A cell's text, aligned for drawing in its column, its code spans on their background and breaking only at their
+    /// blanks, and a number on the line of its unit.
     private static func cell(_ text: NSAttributedString, _ alignment: Alignment) -> NSAttributedString {
         let aligned = NSMutableAttributedString(attributedString: text)
+        var chips: [NSRange] = []
         aligned.enumerateAttribute(.dewlineCodeChip, in: NSRange(location: 0, length: aligned.length)) { value, run, _ in
             guard value != nil else { return }
             aligned.addAttribute(.backgroundColor, value: ThemeStore.shared.color(.codeBackground), range: run)
+            chips.append(run)
         }
         for match in unit.matches(in: aligned.string, range: NSRange(location: 0, length: aligned.length)) {
             aligned.mutableString.replaceCharacters(in: match.range, with: "\u{00A0}")
+        }
+        // A word joiner between two characters of a code span that are not blanks, and a zero-width space after a blank,
+        // so a line can break there even before a slash or a closing bracket.
+        let characters = aligned.mutableString
+        for chip in chips.reversed() {
+            for at in stride(from: NSMaxRange(chip) - 1, to: chip.location, by: -1) where characters.rangeOfComposedCharacterSequence(at: at).location == at {
+                guard ![0x20, 0x09].contains(characters.character(at: at)) else { continue }
+                var attributes = aligned.attributes(at: at, effectiveRange: nil)
+                attributes[.kern] = nil
+                let blank = [0x20, 0x09].contains(characters.character(at: at - 1))
+                aligned.insert(NSAttributedString(string: blank ? "\u{200B}" : "\u{2060}", attributes: attributes), at: at)
+            }
         }
         guard alignment != .left else { return aligned }
         let style = ThemeStore.shared.paragraphStyle(lineHeight: ThemeStore.shared.bodyLineHeight).mutableCopy() as! NSMutableParagraphStyle

@@ -462,7 +462,7 @@ final class ChangeMarks: NSView, NSViewToolTipOwner {
                     tips.append((cell, id))
                 }
                 let trim = trimmed(lines)
-                for line in trim where line.frame.width >= 0.5 && !drawn.rows.contains(where: { NSLocationInRange(line.location, $0) }) {
+                for line in trim where line.frame.width >= 0.5 && !drawn.hidden.contains(where: { NSIntersectionRange(NSRange(location: line.location, length: line.length), $0).length == line.length }) {
                     let fill = CALayer()
                     // A change within one line takes 2 pt either side, so a one-letter wash reads as a mark.
                     fill.frame = trim.count == 1 ? line.frame.insetBy(dx: -2, dy: 0) : line.frame
@@ -596,14 +596,14 @@ final class ChangeMarks: NSView, NSViewToolTipOwner {
         return rows.map(\.rect)
     }
 
-    /// The drawn cells `range` changes in table rows that draw their cells, in this view's coordinates, and those rows'
-    /// paragraphs.
-    private func drawnCells(_ range: NSRange) -> (cells: [NSRect], rows: [NSRange]) {
+    /// The drawn cells `range` changes in table rows that draw their cells, in this view's coordinates, and the source
+    /// those rows hide: all of it but the caret's cell's text.
+    private func drawnCells(_ range: NSRange) -> (cells: [NSRect], hidden: [NSRange]) {
         guard let textView, range.length > 0 else { return ([], []) }
         let storage = textView.textStorage!
         let text = storage.mutableString
         var cells: [NSRect] = []
-        var rows: [NSRange] = []
+        var hidden: [NSRange] = []
         var at = range.location
         while at < min(NSMaxRange(range), storage.length) {
             let paragraph = text.paragraphRange(for: NSRange(location: at, length: 0))
@@ -612,14 +612,17 @@ final class ChangeMarks: NSView, NSViewToolTipOwner {
                 case .table(let rule) = line.role, !rule.cells.isEmpty,
                 let fragment = fragment(at: paragraph.location) as? BlockFragment
             else { continue }
-            rows.append(paragraph)
+            if let live = rule.live {
+                hidden += [NSRange(location: paragraph.location, length: live.location), NSRange(location: paragraph.location + NSMaxRange(live), length: paragraph.length - NSMaxRange(live))]
+            } else {
+                hidden.append(paragraph)
+            }
             let frame = fragment.layoutFragmentFrame.offsetBy(dx: textView.textContainerOrigin.x, dy: textView.textContainerOrigin.y)
             for cell in rule.cells where NSIntersectionRange(NSRange(location: paragraph.location + cell.source.location, length: cell.source.length), range).length > 0 {
-                let top = fragment.lineTop + cell.top
-                cells.append(NSRect(x: frame.minX + fragment.tableStart + cell.x, y: frame.minY + top, width: cell.width, height: frame.height - top))
+                cells.append(fragment.frame(of: cell).offsetBy(dx: frame.minX, dy: frame.minY))
             }
         }
-        return (cells, rows)
+        return (cells, hidden)
     }
 
     /// The first baseline of a table row that draws its cells, and its line height: its hidden source sits on the

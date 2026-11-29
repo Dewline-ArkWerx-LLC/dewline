@@ -8,8 +8,8 @@ import AppKit
 /// Columns are as wide as their widest cell. A table's rows run past the measure to the container's width; a table wider
 /// than that shrinks its columns toward their least widths (a cell of 12 characters or fewer and a code span never
 /// wrap), shares the room left in proportion to what each column wants beyond its least, and its rows draw their cells
-/// wrapped in their columns. While the selection is in the table, its columns only widen and its rows never switch
-/// between one line and wrapped.
+/// wrapped in their columns, but the caret's row lays out the caret's cell as text in its column. While the selection is
+/// in the table, its columns only widen and its rows never switch between one line and wrapped.
 @MainActor
 final class Tables {
     enum Alignment {
@@ -53,12 +53,18 @@ final class Tables {
         }
     }
 
-    /// The tables whose rows the selection entered or left since they were last styled.
+    /// The tables whose rows the selection entered or left since they were last styled, and a wrapped one whose caret's
+    /// cell changed.
     func revealChanges(_ selection: [NSRange]) -> [NSRange] {
         var now: Set<NSRange> = []
         for range in selection {
             for block in map.blocks(touching: range) {
-                for line in Self.lines(block) where Self.touches(line, selection) { now.insert(line) }
+                for line in Self.lines(block) where Self.touches(line, selection) {
+                    now.insert(line)
+                    guard let active, active.wraps, table(at: line.location)?.head.range.location == active.head else { continue }
+                    let cells = block.spans.filter { $0.kind == .tableCell }.map { $0.shifted(by: block.range.location).range }.filter { NSIntersectionRange($0, line) == $0 }
+                    if let caret = Self.caretCell(cells, selection) { now.insert(cells[caret]) }
+                }
             }
         }
         return Array(Set(now.symmetricDifference(revealed).compactMap { table(at: $0.location)?.range }))
@@ -203,7 +209,7 @@ final class Tables {
             let before = index > 1 ? lineHeight / 2 : 0
             let kind: TableRule.Kind = index == 0 ? .head : .body
             let color = store.color(index == 0 ? .quoteRule : .rule)
-            if wraps, !shown {
+            if wraps {
                 var cells = row.cells.prefix(count).enumerated().map { column, cell in
                     let drawn = Self.cell(styled.attributedSubstring(from: cell.content), aligned[column])
                     return TableCell(x: starts[column], top: 0, width: widths[column], text: drawn,
@@ -215,20 +221,41 @@ final class Tables {
                 if index == 0 {
                     cells = zip(cells, heights).map { TableCell(x: $0.x, top: height - $1, width: $0.width, text: $0.text, source: $0.source) }
                 }
-                styled.addAttributes([.font: MarkdownStyler.hiddenFont, .foregroundColor: NSColor.clear], range: row.range)
-                styled.addAttribute(.paragraphStyle, value: store.paragraphStyle(lineHeight: height, before: before), range: paragraph)
-                styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, cells: cells))), range: paragraph)
+                guard shown, let touched = Self.caretCell(row.cells.map(\.range), selection), !cells.isEmpty else {
+                    styled.addAttributes([.font: MarkdownStyler.hiddenFont, .foregroundColor: NSColor.clear], range: row.range)
+                    styled.addAttribute(.paragraphStyle, value: store.paragraphStyle(lineHeight: height, before: before), range: paragraph)
+                    styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, cells: cells))), range: paragraph)
+                    continue
+                }
+                // The caret's cell is text in its column, and the row's other cells stay drawn.
+                revealed.insert(NSRange(location: row.cells[touched].range.location + offset, length: row.cells[touched].range.length))
+                let live = min(touched, cells.count - 1)
+                let content = row.cells[live].content
+                Self.hide(row.range, but: content, cells: row.cells, in: styled)
+                let style = store.paragraphStyle(lineHeight: lineHeight, before: before).mutableCopy() as! NSMutableParagraphStyle
+                (style.firstLineHeadIndent, style.headIndent, style.tailIndent) = (starts[live], starts[live], starts[live] + widths[live])
+                style.paragraphSpacing = max(height - heights[live], 0)
+                if aligned[live] != .left { style.alignment = aligned[live] == .center ? .center : .right }
+                styled.addAttribute(.paragraphStyle, value: style, range: paragraph)
+                // A pipe in syntax color centered in each gap on the row's first line, and past the columns where the
+                // source has one.
+                let pipe = NSAttributedString(string: "|", attributes: [.font: body, .foregroundColor: store.color(.syntax), .paragraphStyle: store.paragraphStyle(lineHeight: lineHeight)])
+                let pipeWidth = pipe.size().width
+                let pipes = (0...cells.count).compactMap { column -> TableCell? in
+                    let at = column < cells.count ? row.cells[column].range.location - 1 : NSMaxRange(row.cells[column - 1].range)
+                    guard NSLocationInRange(at, row.range), text.character(at: at) == 0x7C else { return nil }
+                    let center = column < cells.count ? starts[column] - gap / 2 : starts[column - 1] + widths[column - 1] + gap / 2
+                    return TableCell(x: center - pipeWidth / 2, top: 0, width: pipeWidth.rounded(.up), text: pipe, source: NSRange(location: at - paragraph.location, length: 1))
+                }
+                cells.remove(at: live)
+                let rule = TableRule(
+                    width: total, across: false, color: color, kind: kind, cells: cells, pipes: pipes,
+                    live: NSRange(location: content.location - paragraph.location, length: content.length))
+                styled.addAttribute(.dewlineBlock, value: BlockLine(.table(rule)), range: paragraph)
                 continue
             }
             styled.addAttribute(.paragraphStyle, value: store.paragraphStyle(lineHeight: lineHeight, before: before), range: paragraph)
             let cells = Array(row.cells.prefix(count))
-            guard !wraps else {
-                // The caret's row of a wrapped table shows its source.
-                var outside = IndexSet(integersIn: Range(row.range)!)
-                for cell in cells { outside.remove(integersIn: Range(cell.content)!) }
-                for part in outside.rangeView { styled.addAttribute(.foregroundColor, value: store.color(.syntax), range: NSRange(part)) }
-                continue
-            }
             let hang = place(row.range, cells, measured[index], aligned, body, shown)
             styled.addAttribute(.dewlineBlock, value: BlockLine(.table(TableRule(width: total, across: false, color: color, kind: kind, hang: hang))), range: paragraph)
         }
@@ -320,6 +347,38 @@ final class Tables {
             styled.addAttribute(.kern, value: current + kern, range: character)
         }
         return hang
+    }
+
+    /// Hides the line `row` but the text `live` of one of its `cells`, and leaves the hidden text no room: the text
+    /// before `live` ends in a kern back to where it started, and the text after it starts with one. The pipes and
+    /// padding are no caret stops, but an empty cell's first blank is one, where its text will start, and the other
+    /// cells' text is, so an arrow across a pipe makes the next cell the caret's.
+    private static func hide(_ row: NSRange, but live: NSRange, cells: [(range: NSRange, content: NSRange)], in styled: NSMutableAttributedString) {
+        let text = styled.mutableString
+        var hidden = IndexSet(integersIn: Range(row)!)
+        hidden.remove(integersIn: Range(live)!)
+        var skipped = hidden
+        for cell in cells {
+            skipped.remove(integersIn: Range(cell.content)!)
+            if cell.content.length == 0, cell.range.length > 0, text.character(at: cell.range.location) == 0x20 { skipped.remove(cell.range.location) }
+        }
+        for part in hidden.rangeView {
+            styled.addAttributes([.font: MarkdownStyler.hiddenFont, .foregroundColor: NSColor.clear], range: NSRange(part))
+            styled.removeAttribute(.kern, range: NSRange(part))
+        }
+        for part in skipped.rangeView { styled.addAttribute(.dewlineSkip, value: true, range: NSRange(part)) }
+        let before = NSRange(location: row.location, length: live.location - row.location)
+        let after = NSRange(location: NSMaxRange(live), length: NSMaxRange(row) - NSMaxRange(live))
+        for (part, at) in [(before, NSMaxRange(before) - 1), (after, after.location)] where part.length > 0 {
+            styled.addAttribute(.kern, value: -styled.attributedSubstring(from: part).size().width, range: text.rangeOfComposedCharacterSequence(at: at))
+        }
+    }
+
+    /// The cell of a row, by the cells' ranges, that the selection touches first, else the last when the selection starts
+    /// past them and the first when not: the caret's cell, which a wrapped table lays its row out for.
+    private static func caretCell(_ cells: [NSRange], _ selection: [NSRange]) -> Int? {
+        guard let last = cells.last else { return nil }
+        return cells.firstIndex { touches($0, selection) } ?? (selection.contains { $0.location > NSMaxRange(last) } ? cells.count - 1 : 0)
     }
 
     /// The delimiter line's dash runs as cells: the text between two pipes, or a line's end, and its dashes and colons.

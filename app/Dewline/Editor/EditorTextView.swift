@@ -919,7 +919,7 @@ final class EditorTextView: CaretTextView {
     }
 
     /// Dims, by color alone, the text outside the caret's block, without touching the storage: the rendering attributes'
-    /// validator dims what lies outside `focusRange`, and a move validates the text outside the old and new ranges again.
+    /// validator dims what lies outside `focusRange`, and a move validates again the text in one range but not the other.
     private func updateFocus() {
         let length = textStorage?.length ?? 0
         var focus: NSRange?
@@ -929,11 +929,11 @@ final class EditorTextView: CaretTextView {
                 ?? textStorage!.mutableString.paragraphRange(for: NSRange(location: min(caret, length), length: 0))
         }
         guard focus != focusRange else { return }
-        let outside = [focusRange, focus].compactMap { $0 }.flatMap {
-            [NSRange(location: 0, length: min($0.location, length)), NSRange(location: NSMaxRange($0), length: length - NSMaxRange($0))]
-        }
+        // No range stands for the whole note.
+        let whole = NSRange(location: 0, length: length)
+        let ends = [focusRange ?? whole, focus ?? whole].flatMap { [min($0.location, length), min(NSMaxRange($0), length)] }.sorted()
         focusRange = focus
-        styler.highlights.invalidate(outside.filter { $0.length > 0 })
+        styler.highlights.invalidate([NSRange(location: ends[0], length: ends[1] - ends[0]), NSRange(location: ends[2], length: ends[3] - ends[2])].filter { $0.length > 0 })
     }
 
     /// Centers the caret's line after the event in hand has laid the text out. The view snaps there: edits and caret

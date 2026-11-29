@@ -9,12 +9,16 @@ private struct Caret {
     let view: EditorTextView
 
     init(lines: Int = 60) throws {
+        try self.init((1...lines).map { "Line \($0) has **strong** words and *quiet* ones to read." }.joined(separator: "\n"))
+    }
+
+    init(_ text: String, width: CGFloat = 760, height: CGFloat = 640) throws {
         let scrollView = EditorTextView.scrollView()
-        window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+        window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = scrollView
         view = try #require(scrollView.documentView as? EditorTextView)
-        view.string = (1...lines).map { "Line \($0) has **strong** words and *quiet* ones to read." }.joined(separator: "\n")
+        view.string = text
         window.makeFirstResponder(view)
         view.setSelectedRange(NSRange(location: 0, length: 0))
         window.displayIfNeeded()
@@ -431,5 +435,61 @@ extension CaretTests {
         #expect(view.selectedRange() == NSRange(location: 30, length: 0))
         view.jump(toLine: 1)
         #expect(view.selectedRange() == NSRange(location: 0, length: 0))
+    }
+}
+
+extension CaretTests {
+    /// The fixture's wide table at 900, whose caret's cell wraps in its column: a caret placed at each wrap of the 5xx
+    /// cell, from outside the table or from the cell's start, draws at the start of the line the wrap starts, not at the
+    /// end of the line above it.
+    @Test func aCaretAtAWrapInTheCaretsCellDrawsOnTheNextLine() throws {
+        let note = """
+            The table below is wider than the text column on purpose.
+
+            | Endpoint | Owner | Behavior on 5xx | Behavior on timeout | Escalation when the subscriber stays down for more than an hour |
+            |---|---|---|---|---|
+            | `POST /v1/events` | platform | retry with backoff, record the status code and the first 200 bytes of the body | retry with backoff after a 10 s connect timeout | page platform on-call, then email the subscriber's listed contact |
+            | `POST /v1/batch` | ingest | split the batch in half and retry each half | retry the whole batch once, then split | open a ticket in the ingest queue |
+
+            After the table.
+
+            """
+        let caret = try Caret(note, width: 900, height: 900)
+        defer { caret.close() }
+        let view = caret.view
+        let text = view.string as NSString
+        let cell = text.range(of: "retry with backoff, record the status code and the first 200 bytes of the body")
+        let outside = text.range(of: "After the table.").location
+        func frame(_ at: Int) -> NSRect {
+            view.convert(caret.window.convertFromScreen(view.firstRect(forCharacterRange: NSRange(location: at, length: 1), actualRange: nil)), from: nil)
+        }
+        let layout = try #require(view.textLayoutManager)
+        let content = try #require(layout.textContentManager)
+        func place(_ at: Int) -> NSRect? {
+            view.setSelectedRange(NSRange(location: at, length: 0))
+            layout.textViewportLayoutController.layoutViewport()
+            caret.window.displayIfNeeded()
+            return caret.systemCaret
+        }
+        // The cell's lines with the caret in it.
+        _ = place(cell.location)
+        let start = try #require(content.location(content.documentRange.location, offsetBy: cell.location))
+        layout.ensureLayout(for: NSTextRange(location: start))
+        let row = try #require(layout.textLayoutFragment(for: start))
+        let paragraph = content.offset(from: content.documentRange.location, to: row.rangeInElement.location)
+        let wraps = row.textLineFragments.map { paragraph + $0.characterRange.location }.filter { $0 > cell.location && $0 < NSMaxRange(cell) }
+        try #require(!wraps.isEmpty, "the cell sets on one line")
+        for wrap in wraps {
+            for from in [outside, cell.location] {
+                _ = place(from)
+                let drawn = try #require(place(wrap))
+                let (glyph, above) = (frame(wrap), frame(wrap - 2))
+                let word = text.substring(with: text.range(of: "[^ ]+", options: .regularExpression, range: NSRange(location: wrap, length: NSMaxRange(cell) - wrap)))
+                print("The caret before \"\(word)\", placed from \(from == outside ? "outside the table" : "the cell's start"): \(drawn); \"\(word)\" at \(glyph), the line above at \(above)")
+                #expect(
+                    drawn.midY > glyph.minY && drawn.midY < glyph.maxY && abs(drawn.midX - glyph.minX) <= 1,
+                    "the caret before \(word) at \(drawn), the word at \(glyph), the line above at \(above)")
+            }
+        }
     }
 }

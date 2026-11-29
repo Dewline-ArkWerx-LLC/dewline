@@ -466,6 +466,16 @@ extension MarkdownStyler {
         if fresh == NSMaxRange(paragraphs) {
             paragraphs = NSUnionRange(paragraphs, storage.mutableString.paragraphRange(for: NSRange(location: NSMaxRange(paragraphs), length: 0)))
         }
+        // The blank line under the text takes its height from the line above it, which an edit there can change.
+        if !showsSource, code == nil, NSMaxRange(paragraphs) < storage.length {
+            let next = storage.mutableString.paragraphRange(for: NSRange(location: NSMaxRange(paragraphs), length: 0))
+            let style = storage.attribute(.paragraphStyle, at: next.location, effectiveRange: nil) as? NSParagraphStyle
+            if Self.isBlank(next, in: storage.mutableString), !folds.contains(where: { NSLocationInRange(next.location, $0) }),
+                style?.minimumLineHeight != blankHeight(at: next.location)
+            {
+                paragraphs = NSUnionRange(paragraphs, next)
+            }
+        }
         // The next block restyles too when its own layout spaces it, as an item under an item: the space above it may be
         // a gap the text above it no longer asks for, which `respace` cannot know to remove.
         if !showsSource, code == nil {
@@ -535,6 +545,9 @@ extension MarkdownStyler {
                 // Its `[^label]: ` hangs in the margin as a heading's markers do, in a body face small enough to keep within
                 // 2 em, down to 0.8125 of the body size; a longer label sets the text in by the rest.
                 guard let span = block.spans.first(where: { $0.kind == .footnoteDefinition }), span.content.location > 0 else { break }
+                // Its text sets smaller, in ink2, on the body's line.
+                let note = offset + span.content.location
+                styled.addAttributes([.font: store.footnoteFont, .foregroundColor: store.color(.ink2)], range: NSRange(location: note, length: NSMaxRange(lines) - note))
                 let scale = min(max(2 * store.bodySize / width(of: NSRange(location: lines.location, length: span.content.location)), 0.8125), 1)
                 hangRun(to: span.content.location + offset, in: scale < 1 ? NSFont(descriptor: store.bodyFont.fontDescriptor, size: store.bodySize * scale) : nil)
             case .thematicBreak where !source:
@@ -599,7 +612,10 @@ extension MarkdownStyler {
                 styled.addAttributes(Links.style, range: hit.range)
             }
             if !source {
-                ListLayout.style(block, offset: offset, in: styled, text: storage.mutableString, widths: &widths, quoteIndent: [.quote, .callout].contains(block.kind) ? store.inset : 0)
+                ListLayout.style(
+                    block, offset: offset, in: styled, text: storage.mutableString, widths: &widths, quoteIndent: [.quote, .callout].contains(block.kind) ? store.inset : 0,
+                    selection: selection
+                )
             } else {
                 // An item's wrapped lines hang at its text: past its indentation, its marker and blank, and a task's box
                 // and the blanks after it.
@@ -618,11 +634,10 @@ extension MarkdownStyler {
                 }
             }
         }
-        // A blank line is half a line, outside code, front matter and HTML. It counts toward the space between the
-        // blocks around it, so zero or one of them between two blocks read the same.
+        // A blank line is half a line, a quarter line right under an H4 to H6, outside code, front matter and HTML. It
+        // counts toward the space between the blocks around it, so zero or one of them between two blocks read the same.
         if prose {
             let literals = found.filter { [.code, .html, .frontMatter].contains($0.kind) }.map(\.range)
-            let half = store.paragraphStyle(lineHeight: store.bodyLineHeight / 2)
             var (at, next) = (0, 0)
             while at < whole.length {
                 let paragraph = styled.mutableString.paragraphRange(for: NSRange(location: at, length: 0))
@@ -631,7 +646,7 @@ extension MarkdownStyler {
                 let location = paragraphs.location + paragraph.location
                 while next < literals.count, NSMaxRange(literals[next]) <= location { next += 1 }
                 if next < literals.count, NSLocationInRange(location, literals[next]) { continue }
-                styled.addAttribute(.paragraphStyle, value: half, range: paragraph)
+                styled.addAttribute(.paragraphStyle, value: store.paragraphStyle(lineHeight: blankHeight(at: location)), range: paragraph)
             }
         }
         blocks.style(styled, at: paragraphs.location, selection: source ? [whole] : selection)
@@ -761,7 +776,7 @@ extension MarkdownStyler {
                 break
             }
             guard Self.isBlank(above, in: text) else { break }
-            if !folds.contains(where: { NSLocationInRange(above.location, $0) }) { blanks += line / 2 }
+            if !folds.contains(where: { NSLocationInRange(above.location, $0) }) { blanks += blankHeight(at: above.location) }
             top = above.location
         }
         var before: MarkdownBlock.Kind? = typed ? .paragraph : nil
@@ -780,14 +795,34 @@ extension MarkdownStyler {
         case (.paragraph, .paragraph?) where top == location: wanted = 0
         case (.heading, .heading?): wanted = 0.75 * line
         case (.heading(let level), _): wanted = store.heading(level).spaceAbove
+        // H4 to H6 bind to the block under them.
+        case (_, .heading(let level)?) where level >= 4: wanted = line / 4
         case (_, .tableHead?), (_, .tableRow?): wanted = line
         case (.tableHead, _): wanted = line / 2
         // A quote, callout or code block right under one of them stands a line off it, so the two frames read apart.
         case (_, let before?) where [.quote, .callout, .code].contains(kind) && [.quote, .callout, .code].contains(before): wanted = line
+        // The well's padding below its code equals the gap a paragraph takes, so the block under it stands a quarter line
+        // further off and reads apart from the well.
+        case (_, .code?): wanted = line / 2 + line / 4
         default: wanted = line / 2
         }
         // A callout's first line sits the well's room below the well's top, which keeps the gap above it.
         return max(wanted - blanks, 0) + (kind == .callout ? Constructs.wellAbove : 0)
+    }
+
+    /// The height of the blank line at `location`: a quarter line right under an H4 to H6, which binds to the block
+    /// under it, else half a line.
+    private func blankHeight(at location: Int) -> CGFloat {
+        let line = ThemeStore.shared.bodyLineHeight
+        let text = textView!.textStorage!.mutableString
+        var level = 0
+        map.walk(from: location, backward: true) { block in
+            if case .heading(let found) = block.kind, NSMaxRange(text.paragraphRange(for: NSRange(location: block.range.location, length: 0))) == location {
+                level = found
+            }
+            return false
+        }
+        return level >= 4 ? line / 4 : line / 2
     }
 
     /// How an empty line at `location` lays out until typing there, so the first character moves nothing, in a note in
@@ -886,10 +921,14 @@ extension MarkdownStyler {
                 let quiet = span.kind == .quote
                 storage.addAttributes([.font: font, .foregroundColor: ThemeStore.shared.color(showsSource ? .ink2 : quiet ? .ink3 : .syntax)], range: marker)
                 if span.kind == .inlineCode { storage.removeAttribute(.kern, range: marker) }
+            } else if span.kind == .inlineCode {
+                // A code span's hidden backticks keep the room its chip takes past the code, on the run's last backtick.
+                let last = NSMaxRange(marker) - 1
+                CFAttributedStringSetAttributes(storage, CFRange(location: marker.location, length: last - marker.location), Self.hiddenMarker, false)
+                let kern = chipKern(marker, of: span, in: storage.mutableString, starts: starts)
+                CFAttributedStringSetAttributes(storage, CFRange(location: last, length: 1), Self.hiddenBacktick(kern), false)
             } else {
-                // A code span's hidden backticks keep the room its chip takes past the code.
-                let hidden = span.kind == .inlineCode ? Self.hiddenBacktick(chipKern(marker, of: span, in: storage.mutableString, starts: starts)) : Self.hiddenMarker
-                CFAttributedStringSetAttributes(storage, CFRange(location: marker.location, length: marker.length), hidden, false)
+                CFAttributedStringSetAttributes(storage, CFRange(location: marker.location, length: marker.length), Self.hiddenMarker, false)
             }
         }
         if span.kind == .quote, !showsSource { hang(span.markers, in: storage) }

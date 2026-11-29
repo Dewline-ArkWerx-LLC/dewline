@@ -562,7 +562,7 @@ extension MarkdownStyler {
                 styled.addAttributes(Links.style, range: hit.range)
             }
             if !source {
-                ListLayout.style(block, offset: offset, in: styled, widths: &widths, quoteIndent: [.quote, .callout].contains(block.kind) ? store.inset : 0)
+                ListLayout.style(block, offset: offset, in: styled, text: storage.mutableString, widths: &widths, quoteIndent: [.quote, .callout].contains(block.kind) ? store.inset : 0)
             }
         }
         // A blank line is half a line, outside code, front matter and HTML. It counts toward the space between the

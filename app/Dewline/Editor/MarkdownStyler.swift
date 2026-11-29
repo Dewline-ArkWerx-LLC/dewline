@@ -89,7 +89,7 @@ final class MarkdownStyler: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     private static let keys = [
         NSAttributedString.Key.font, .foregroundColor, .backgroundColor, .paragraphStyle, .underlineStyle, .underlineColor, .strikethroughStyle, .kern, .toolTip,
         .dewlineMarkerFont, .dewlineBlock, .dewlineQuote, .baselineOffset, .dewlineCallout, .dewlineCode, .dewlineMath, .dewlineCodeChip,
-        .dewlineHang, .dewlineRule, .dewlineListMarker, .dewlineSkip,
+        .dewlineHang, .dewlineRule, .dewlineListMarker, .dewlineListRoom, .dewlineSkip,
     ].map { $0.rawValue as NSString }
     /// The text a long restyle styles at once, which covers the view: several screens.
     private static let chunk = BlockMap.screen
@@ -846,7 +846,7 @@ extension MarkdownStyler {
     }
 
     /// Sets each quote line's `> ` in the quote's indent, so its text stays put while they show. A callout's title line
-    /// keeps its icon's room.
+    /// keeps its icon's room, and an item's line the room its `.dewlineListRoom` gives its marker.
     private func hang(_ markers: [NSRange], in storage: NSMutableAttributedString) {
         let text = storage.mutableString
         var widths: [Int: CGFloat] = [:]
@@ -855,11 +855,12 @@ extension MarkdownStyler {
             widths[text.paragraphRange(for: marker).location, default: 0] += shown ? storage.attributedSubstring(from: marker).size().width : 0
         }
         for (start, width) in widths where storage.attribute(.dewlineCallout, at: start, effectiveRange: nil) == nil {
+            let room = storage.attribute(.dewlineListRoom, at: start, effectiveRange: nil) as? CGFloat ?? 0
             guard let style = storage.attribute(.paragraphStyle, at: start, effectiveRange: nil) as? NSParagraphStyle,
-                style.firstLineHeadIndent != max(style.headIndent - width, 0)
+                style.firstLineHeadIndent != max(style.headIndent - room - width, 0)
             else { continue }
             let hung = style.mutableCopy() as! NSMutableParagraphStyle
-            hung.firstLineHeadIndent = max(style.headIndent - width, 0)
+            hung.firstLineHeadIndent = max(style.headIndent - room - width, 0)
             storage.addAttribute(.paragraphStyle, value: hung, range: text.paragraphRange(for: NSRange(location: start, length: 0)))
         }
     }
@@ -925,7 +926,9 @@ extension MarkdownStyler {
 
     /// A caret never rests among characters marked `.dewlineSkip`, nor at the start of a line one of their runs starts
     /// or the end of one a run ends: proposed there, it moves to the first place past them the way it moved, or to the
-    /// nearer of the places on either side for a click. Selections, Source and code files pass.
+    /// nearer of the places on either side for a click. A caret that comes from another line, as Up and Down bring it,
+    /// or by a click, keeps to the line it was proposed on when only one of those places is on it. Selections, Source
+    /// and code files pass.
     func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRanges oldSelectedCharRanges: [NSValue], toCharacterRanges newSelectedCharRanges: [NSValue]) -> [NSValue] {
         guard !showsSource, code == nil, let storage = textView.textStorage, newSelectedCharRanges.count == 1, newSelectedCharRanges[0].rangeValue.length == 0
         else { return newSelectedCharRanges }
@@ -941,10 +944,16 @@ extension MarkdownStyler {
             return at
         }
         let (before, after) = (stop(from: proposed, forward: false), stop(from: proposed, forward: true))
-        var forward = proposed > (oldSelectedCharRanges.first?.rangeValue.location ?? 0)
-        if let event = NSApp.currentEvent, [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown].contains(event.type),
-            let window = textView.window, let before, let after
-        {
+        let old = min(oldSelectedCharRanges.first?.rangeValue.location ?? 0, text.length)
+        var forward = proposed > old
+        let event = NSApp.currentEvent.flatMap { [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown].contains($0.type) ? $0 : nil }
+        let line = text.paragraphRange(for: NSRange(location: proposed, length: 0))
+        func onLine(_ location: Int) -> Bool {
+            text.paragraphRange(for: NSRange(location: location, length: 0)) == line
+        }
+        if let before, let after, onLine(before) != onLine(after), event != nil || !onLine(old) {
+            forward = onLine(after)
+        } else if let event, let window = textView.window, let before, let after {
             let x = window.convertPoint(toScreen: event.locationInWindow).x
             func distance(_ location: Int) -> CGFloat {
                 abs(textView.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil).minX - x)

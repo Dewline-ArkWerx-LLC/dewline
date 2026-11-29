@@ -213,9 +213,10 @@ struct ListLayoutTests {
         }
     }
 
-    /// L2: an item's wrapped lines and the lines of its later paragraphs start at its own text.
+    /// L2: an item's wrapped lines and the lines of its later paragraphs start at its own text, in a quote too, where
+    /// they stay while the caret shows its `>`.
     @Test func wrappedAndContinuationLinesStartAtTheItemsText() throws {
-        let step = ThemeStore.shared.listStep
+        let (step, inset) = (ThemeStore.shared.listStep, ThemeStore.shared.inset)
         let goal = "- Bound the work per subscriber, so one slow endpoint cannot starve the others or hold the batch for longer than the visibility timeout."
         let worker = "- Worker\n    - Send, then record the outcome in the same transaction, which is long enough to wrap under its own text"
         let loose = """
@@ -225,15 +226,29 @@ struct ListLayoutTests {
 
             - The second item is short.
             """
-        let editor = try Lists([goal, worker, loose].joined(separator: "\n\nPara.\n\n") + "\n")
+        let quoted = "> - Quoted, the work per subscriber is bound so one slow endpoint cannot starve the others or hold the batch past its timeout."
+        let editor = try Lists([goal, worker, loose, quoted, "End."].joined(separator: "\n\nPara.\n\n") + "\n")
         defer { editor.close() }
-        for (start, depth, from) in [(editor.at("Bound"), 1, 1), (editor.at("Send,"), 2, 1), (editor.at("The first"), 1, 1), (editor.at("It continues"), 1, 0)] {
+        for (start, textX, from) in [
+            (editor.at("Bound"), step, 1), (editor.at("Send,"), 2 * step, 1), (editor.at("The first"), step, 1), (editor.at("It continues"), step, 0),
+            (editor.at("Quoted,"), inset + step, 1),
+        ] {
             let lines = try editor.lines(of: start)
             try #require(lines.count >= 2, "the paragraph at \(start) wraps")
             for (number, line) in lines.enumerated().dropFirst(from) {
                 let x = try editor.textX(line.range)
-                #expect(abs(x - CGFloat(depth) * step) <= 0.5, "line \(number) of the paragraph at \(start) starts at \(x)")
+                #expect(abs(x - textX) <= 0.5, "line \(number) of the paragraph at \(start) starts at \(x)")
             }
+        }
+        let item = editor.at("Quoted,")
+        editor.place(item + 3)
+        let marker = try #require(editor.view.textStorage?.attribute(.font, at: item - 4, effectiveRange: nil) as? NSFont)
+        try #require(marker.pointSize > 1, "the caret shows the quote's `>`")
+        let x = try editor.x(item)
+        #expect(abs(x - (inset + step)) <= 0.5, "with its `>` showing, the quoted item's text starts at \(x)")
+        for (number, line) in try editor.lines(of: item).enumerated().dropFirst() {
+            let x = try editor.textX(line.range)
+            #expect(abs(x - (inset + step)) <= 0.5, "with its `>` showing, line \(number) of the quoted item starts at \(x)")
         }
     }
 
@@ -379,7 +394,8 @@ struct ListLayoutTests {
     }
 
     /// L7: a nested item's hidden indentation and marker hold no caret stop. Left from its text lands at the end of the
-    /// line above; a click 30 pt left of its text lands on its marker, where typing goes into its text.
+    /// line above; a click 30 pt left of its text lands on its marker, where typing goes into its text. Under a short
+    /// line, whose end is nearer that click in x, the click and Up from the start of the line below land at its text.
     @Test func theCaretSkipsAnItemsIndentation() throws {
         let text = "- Worker\n    - Claim a batch of 100\n\nEnd.\n"
         let editor = try Lists(text)
@@ -400,5 +416,15 @@ struct ListLayoutTests {
         #expect(storage.attribute(.dewlineListMarker, at: claim - 2, effectiveRange: nil) as? Int == 2, "the line is still an item")
         let typed = try editor.x(claim)
         #expect(abs(typed - 2 * ThemeStore.shared.listStep) <= 0.5, "x starts the item's text, at \(typed)")
+        let short = try Lists("- a\n    - b\n- c\n\nEnd.\n")
+        defer { short.close() }
+        let b = short.at("b")
+        short.place(short.at("- c"))
+        short.view.moveUp(nil)
+        #expect(short.view.selectedRange() == NSRange(location: b, length: 0), "Up into the nested item")
+        short.place(short.view.string.utf16.count)
+        let row = short.rect(NSRange(location: b, length: 1))
+        try short.click(at: NSPoint(x: short.edge + short.x(b) - 30, y: row.midY))
+        #expect(short.view.selectedRange() == NSRange(location: b, length: 0), "the click under a short line")
     }
 }

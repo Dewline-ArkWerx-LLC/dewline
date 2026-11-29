@@ -24,7 +24,7 @@ enum ListLayout {
         }
         let quoted = [.quote, .callout].contains(block.kind)
         // Each quote line's `>` and its blank. A plain quote's reveal sets a line's first indent to its head indent less
-        // the width of its shown markers (`MarkdownStyler.hang`), so its lines keep to that rule.
+        // its `.dewlineListRoom` and the width of its shown markers (`MarkdownStyler.hang`), so its lines keep to that rule.
         let quotes = quoted ? block.spans.filter { $0.kind == .quote }.map { NSRange(location: $0.range.location + offset, length: $0.content.location - $0.range.location) } : []
         let hangs = block.kind == .quote
         // Code, tables and pictures lay out their own lines.
@@ -131,7 +131,8 @@ enum ListLayout {
             let first = enclosing.isEmpty && !items[..<index].contains { $0.range.location < item.range.location } && line.location != offset
             let before: CGFloat? = above == 0 || blankAbove || first ? nil : store.bodyLineHeight / 6
             if hangs {
-                indent(line, first: max(start - shown(line), 0), head: start, before: before, tabbed: hidden.tab)
+                styled.addAttribute(.dewlineListRoom, value: textX - start, range: NSRange(location: line.location, length: 1))
+                indent(line, first: max(start - shown(line), 0), head: textX, before: before, tabbed: hidden.tab)
             } else {
                 indent(line, first: start, head: textX, before: before, tabbed: hidden.tab)
             }
@@ -223,4 +224,6 @@ final class BulletFragment: NSTextLayoutFragment {
 extension NSAttributedString.Key {
     /// A list item's marker, by the item's depth.
     static let dewlineListMarker = NSAttributedString.Key("DewlineListMarker")
+    /// An item's line in a plain quote: how far left of its head indent its marker starts.
+    static let dewlineListRoom = NSAttributedString.Key("DewlineListRoom")
 }

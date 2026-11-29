@@ -897,7 +897,8 @@ struct TableTests {
         let wide = "| " + columns.map { "column \($0)" }.joined(separator: " | ") + " |\n|" + String(repeating: "---|", count: columns.count)
             + "\n| " + columns.map { "cell \($0)" }.joined(separator: " | ") + " |\n"
         let code = String(repeating: "let x = 1; ", count: 7) + "done"
-        let note = "Intro\n\n\(wide)\n```\n\(code)\n```\n\n| a | b |\n|---|---|\n| c | d |\n\n```\nshort\n```\n\nAfter\n"
+        let long = String(repeating: "let y = 2; ", count: 40) + "end"
+        let note = "Intro\n\n\(wide)\n```\n\(code)\n```\n\n| a | b |\n|---|---|\n| c | d |\n\n```\nshort\n```\n\n```\n\(long)\n```\n\nAfter\n"
         let editor = Editor(note, caret: 0, width: 1200)
         let view = editor.view
         let storage = try #require(view.textStorage)
@@ -922,6 +923,16 @@ struct TableTests {
         #expect(abs(try table("| c |").left - start) <= 0.5)
         let narrowWell = try well("short", "short")
         #expect(abs(narrowWell.minX - start) <= 0.5 && abs(narrowWell.maxX - end) <= 0.5, "the well \(narrowWell), the column \(start)...\(end)")
+        // A line wider than the column and both bleeds wraps inside its well, the well's padding clear on each side.
+        let capped = try well("let y", "end")
+        #expect(abs(capped.width - (end - start + 2 * view.styler.tables.bleed)) <= 1, "the well \(capped)")
+        let longRange = editor.find(long)
+        let text = view.string as NSString
+        for at in stride(from: longRange.location, to: NSMaxRange(longRange), by: 7) where text.character(at: at) != 0x20 {
+            let glyph = editor.frame(NSRange(location: at, length: 1))
+            #expect(glyph.minX >= capped.minX + CodeFences.padding - 1 && glyph.maxX <= capped.maxX - CodeFences.padding + 1, "\(glyph) in the well \(capped)")
+        }
+        #expect(editor.frame("end").minY > editor.frame("let y").minY)
     }
 
     @Test func tabAndShiftTabMoveBetweenCellsPastTheDelimiterRow() {

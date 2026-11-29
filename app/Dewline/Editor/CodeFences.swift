@@ -1,7 +1,7 @@
 import AppKit
 
 /// Fenced code in Live: the block sits in a `codeBackground` well, as wide as the column or its widest line, breaking out
-/// evenly into both margins up to the container's room, and its fence lines are the well's top and bottom padding, their
+/// evenly into both margins up to the container's bleed, and its fence lines are the well's top and bottom padding, their
 /// text hidden while the selection is off them. A folded block keeps its fences. A Mermaid block is `RenderedBlocks`'.
 @MainActor
 final class CodeFences {
@@ -168,18 +168,17 @@ extension EditorTextView {
     /// The well of `code` from the line at `top` to the one at `bottom`, as the container lays it out.
     func codeWell(_ code: CodeWell, top: NSRect, bottom: NSRect) -> NSRect {
         let padding = textContainer?.lineFragmentPadding ?? 0
-        let well = textContainer?.well(code) ?? (shift: 0, width: 0)
+        let well = (textContainer as? MeasureContainer)?.well(code) ?? (shift: 0, width: (textContainer?.column ?? 0) - 2 * padding)
         return NSRect(x: textContainerOrigin.x + padding - well.shift, y: top.minY, width: well.width, height: bottom.maxY - top.minY)
     }
 }
 
-extension NSTextContainer {
+extension MeasureContainer {
     /// How far left of the column the well of `code` starts, and how wide it is: as wide as the column when its widest
-    /// line fits, else as that line, centered on the column, up to the room the container takes past the column on the
-    /// right on each side, where longer lines wrap.
+    /// line fits, else as that line, centered on the column, up to `bleed` on each side, where longer lines wrap.
     func well(_ code: CodeWell) -> (shift: CGFloat, width: CGFloat) {
         let column = self.column - 2 * lineFragmentPadding
-        let width = min(max(column, code.width), column + 2 * (size.width - self.column))
+        let width = min(max(column, code.width), column + 2 * bleed)
         return ((width - column) / 2, width)
     }
 }

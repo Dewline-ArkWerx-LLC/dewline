@@ -287,9 +287,10 @@ final class EditorTextView: CaretTextView {
     }
 
     /// Centers the column at the measure, with margins of at least 32 pt; a narrower view fills. Code blocks and tables
-    /// wider than the column break out evenly into both margins, to 32 pt from the pane's edges. Typewriter lets the first
-    /// and last lines scroll to the middle. Source mode's line numbers take the margin's left, and the text keeps its x.
-    /// Returns whether the column or the room beside it changed.
+    /// wider than the column break out evenly into both margins, to 32 pt from the pane's left edge and no further right
+    /// than the container, which runs on to 32 pt from the right edge. Typewriter lets the first and last lines scroll to
+    /// the middle. Source mode's line numbers take the margin's left, and the text keeps its x. Returns whether the column
+    /// or the room beside it changed.
     @discardableResult private func fitColumn(to width: CGFloat) -> Bool {
         // Code starts at the line numbers, room left for the margin rules of changes.
         if styler.code != nil {
@@ -309,13 +310,14 @@ final class EditorTextView: CaretTextView {
         defer { placeMeta() }
         guard let container = textContainer as? MeasureContainer else { return false }
         let prose = max(room - 2 * margin, 0)
-        // The room a wide block takes from each margin.
-        let bleed = max(margin + padding - 32, 0)
+        let wide = max(width - margin - 32, prose)
+        let bleed = max(min(margin + padding - 32, wide - prose), 0)
         styler.tables.prose = prose - 2 * padding
         styler.tables.bleed = bleed
-        guard container.prose != prose || container.size.width != prose + bleed else { return false }
+        guard container.prose != prose || container.size.width != wide || container.bleed != bleed else { return false }
         container.prose = prose
-        container.size = NSSize(width: prose + bleed, height: .greatestFiniteMagnitude)
+        container.bleed = bleed
+        container.size = NSSize(width: wide, height: .greatestFiniteMagnitude)
         return true
     }
 
@@ -1187,11 +1189,13 @@ private final class Snapshot: NSView {
     }
 }
 
-/// The text container: `prose`, the column the margins center, and the room a wide block may take from the margin on its
-/// right, as much as it may take from the one on its left. A fenced code block's lines and a laid-out table's rows take
-/// its width; every other paragraph wraps at the measure, so it keeps to `prose`.
+/// The text container, as wide as the view less its margins on the left and 32 pt on the right. A fenced code
+/// block's lines and a laid-out table's rows take its width; every other paragraph wraps at the measure, so it keeps
+/// to `prose`, the column the margins center.
 final class MeasureContainer: NSTextContainer {
     var prose = CGFloat.greatestFiniteMagnitude
+    /// The room a code block or table wider than `prose` takes from each margin.
+    var bleed: CGFloat = 0
 
     /// Sets each paragraph of `styled` but a fenced code block's, a laid-out table row's and a callout's, which wraps
     /// inside its well, to wrap `measure` points from the column's start, which a hanging paragraph lays out its hang
@@ -1294,8 +1298,18 @@ private final class CodeFragment: NSTextLayoutFragment {
         fatalError("CodeFragment is built in code")
     }
 
+    private var container: MeasureContainer? {
+        textLayoutManager?.textContainer as? MeasureContainer
+    }
+
     override var leadingPadding: CGFloat {
-        -(textLayoutManager?.textContainer?.well(code).shift ?? 0)
+        -(container?.well(code).shift ?? 0)
+    }
+
+    /// Its lines wrap at the well's right edge, short of the container's.
+    override var trailingPadding: CGFloat {
+        guard let container else { return 0 }
+        return container.size.width - container.column - container.well(code).shift
     }
 }
 

@@ -163,6 +163,11 @@ private struct Lists {
         let press = try #require(NSApp.nextEvent(matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true))
         NSApp.postEvent(try event(.leftMouseUp), atStart: false)
         view.mouseDown(with: press)
+        // The release it tracked stays the app's current event, which a later test's caret-stop rule would take for a click.
+        NSApp.postEvent(try #require(NSEvent.otherEvent(
+            with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0
+        )), atStart: true)
+        _ = NSApp.nextEvent(matching: .applicationDefined, until: .distantPast, inMode: .default, dequeue: true)
         settle()
     }
 }
@@ -426,5 +431,18 @@ struct ListLayoutTests {
         let row = short.rect(NSRange(location: b, length: 1))
         try short.click(at: NSPoint(x: short.edge + short.x(b) - 30, y: row.midY))
         #expect(short.view.selectedRange() == NSRange(location: b, length: 0), "the click under a short line")
+    }
+
+    /// L7: a caret set on a nested item's line, at its start or its marker, as Find, undo or opening a note at a line
+    /// sets it, lands at the item's text.
+    @Test func aCaretSetAtAnItemsMarkerLandsAtItsText() throws {
+        let editor = try Lists("- a\n  - bc\n\nEnd.\n")
+        defer { editor.close() }
+        let b = editor.at("bc")
+        for at in [b - 4, b - 2] {
+            editor.place(b + 2)
+            editor.place(at)
+            #expect(editor.view.selectedRange() == NSRange(location: b, length: 0), "set at \(at)")
+        }
     }
 }

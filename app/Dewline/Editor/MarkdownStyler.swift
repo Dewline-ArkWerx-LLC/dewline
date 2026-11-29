@@ -926,9 +926,9 @@ extension MarkdownStyler {
 
     /// A caret never rests among characters marked `.dewlineSkip`, nor at the start of a line one of their runs starts
     /// or the end of one a run ends: proposed there, it moves to the first place past them the way it moved, or to the
-    /// nearer of the places on either side for a click. A caret that comes from another line, as Up and Down bring it,
-    /// or by a click, keeps to the line it was proposed on when only one of those places is on it. Selections, Source
-    /// and code files pass.
+    /// nearer of the places on either side for a click. A caret that does not step there from one of those places (Up and
+    /// Down, a click, or one set on its line by Find, undo or opening a note) keeps to the line it was proposed on when
+    /// only one of them is on it. Selections, Source and code files pass.
     func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRanges oldSelectedCharRanges: [NSValue], toCharacterRanges newSelectedCharRanges: [NSValue]) -> [NSValue] {
         guard !showsSource, code == nil, let storage = textView.textStorage, newSelectedCharRanges.count == 1, newSelectedCharRanges[0].rangeValue.length == 0
         else { return newSelectedCharRanges }
@@ -951,7 +951,7 @@ extension MarkdownStyler {
         func onLine(_ location: Int) -> Bool {
             text.paragraphRange(for: NSRange(location: location, length: 0)) == line
         }
-        if let before, let after, onLine(before) != onLine(after), event != nil || !onLine(old) {
+        if let before, let after, onLine(before) != onLine(after), event != nil || ![before, after].contains(old) {
             forward = onLine(after)
         } else if let event, let window = textView.window, let before, let after {
             let x = window.convertPoint(toScreen: event.locationInWindow).x

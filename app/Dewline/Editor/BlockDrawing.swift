@@ -73,6 +73,53 @@ struct TableCell: Equatable {
     let width: CGFloat
     let text: NSAttributedString
     let source: NSRange
+
+    /// The grounds the cell's code spans draw on, from the cell's top left, as a body chip's: on each line `text` sets at
+    /// `width`, a span's part on it takes a rounded rect from `chipPad` before its first glyph that shows to `chipPad`
+    /// past its last, the blanks and zero-width characters that end the line left out, from 1 pt over the code's
+    /// ascender to 1 pt under its descender.
+    var chips: [CGPath] {
+        var code = false
+        text.enumerateAttribute(.dewlineCodeChip, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            if value != nil { (code, stop.pointee) = (true, true) }
+        }
+        guard code else { return [] }
+        let pad = MainActor.assumeIsolated { MarkdownStyler.chipPad }
+        let frame = CTFramesetterCreateFrame(
+            CTFramesetterCreateWithAttributedString(text), CFRange(), CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 100_000), transform: nil), nil)
+        let lines = CTFrameGetLines(frame) as! [CTLine]
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(), &origins)
+        let string = text.string as NSString
+        var (chips, top): ([CGPath], CGFloat) = ([], 0)
+        for (line, origin) in zip(lines, origins) {
+            let range = CTLineGetStringRange(line)
+            let part = NSRange(location: range.location, length: range.length)
+            // The line as NSStringDrawing sets it, whose baseline CoreText's frame places elsewhere.
+            let box = text.attributedSubstring(from: part).boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude), options: [])
+            // Where each character's glyph starts and ends on the line.
+            var glyphs: [Int: (start: CGFloat, end: CGFloat)] = [:]
+            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                let count = CTRunGetGlyphCount(run)
+                var (positions, advances, indices) = ([CGPoint](repeating: .zero, count: count), [CGSize](repeating: .zero, count: count), [CFIndex](repeating: 0, count: count))
+                CTRunGetPositions(run, CFRange(), &positions)
+                CTRunGetAdvances(run, CFRange(), &advances)
+                CTRunGetStringIndices(run, CFRange(), &indices)
+                for glyph in 0..<count { glyphs[indices[glyph]] = (origin.x + positions[glyph].x, origin.x + positions[glyph].x + advances[glyph].width) }
+            }
+            text.enumerateAttribute(.dewlineCodeChip, in: part) { value, span, _ in
+                // A hidden backtick shows nothing.
+                let shown = (span.location..<NSMaxRange(span)).filter { glyphs[$0] != nil && (text.attribute(.font, at: $0, effectiveRange: nil) as? NSFont)?.pointSize ?? 0 >= 1 }
+                guard value != nil, let first = shown.first, let last = shown.last(where: { ![0x20, 0x09, 0xA0, 0x200B, 0x2060].contains(string.character(at: $0)) }),
+                    let start = glyphs[first]?.start, let end = glyphs[last]?.end, let font = text.attribute(.font, at: last, effectiveRange: nil) as? NSFont
+                else { return }
+                let ground = CGRect(x: start - pad, y: top + box.maxY - font.ascender - 1, width: end - start + 2 * pad, height: font.ascender - font.descender + 2)
+                chips.append(CGPath(roundedRect: ground, cornerWidth: 3, cornerHeight: 3, transform: nil))
+            }
+            top += box.height
+        }
+        return chips
+    }
 }
 
 /// A task item's box, where a sibling's bullet sits, for the `[ ]` that starts `at` characters into the line.
@@ -148,10 +195,10 @@ final class BlockFragment: NSTextLayoutFragment {
     }
 
     /// A table line's text and pipes, and its rules, which run from the first column to a chip's pad past the last, the
-    /// closing one a quarter line below the row.
+    /// closing one a quarter line below the row, and its cells' chips, which reach a chip's pad left of their column.
     private func tableSurface(_ rule: TableRule) -> CGRect {
         let (pad, quarter) = MainActor.assumeIsolated { (MarkdownStyler.chipPad, ThemeStore.shared.bodyLineHeight / 4) }
-        let left = min(textStart, tableStart, 0)
+        let left = min(textStart, tableStart - pad, 0)
         return super.renderingSurfaceBounds.union(CGRect(
             x: left, y: -1, width: tableStart + rule.width + pad + 1 - left, height: layoutFragmentFrame.height + (rule.closes ? quarter + 0.5 : 0) + 2
         )).union(rule.pipes.reduce(.null) { $0.union(frame(of: $1)) })
@@ -214,23 +261,34 @@ final class BlockFragment: NSTextLayoutFragment {
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
             // The rules run from the first column to a chip's pad past the last, over the ground of a code chip at a
             // cell's end.
-            let (pad, quarter, head) = MainActor.assumeIsolated { (MarkdownStyler.chipPad, ThemeStore.shared.bodyLineHeight / 4, ThemeStore.shared.color(.quoteRule)) }
+            let (pad, quarter, head, ground) = MainActor.assumeIsolated {
+                (MarkdownStyler.chipPad, ThemeStore.shared.bodyLineHeight / 4, ThemeStore.shared.color(.quoteRule), ThemeStore.shared.color(.codeBackground))
+            }
             let (left, width) = (point.x + tableStart, rule.width + pad)
+            let pixel = 1 / max(abs(context.convertToDeviceSpace(CGSize(width: 1, height: 1)).width), 1)
             if rule.across {
                 rule.color.setFill()
                 let middle = ((textLineFragments.first?.typographicBounds.height ?? layoutFragmentFrame.height) / 2).rounded()
                 NSRect(x: left, y: point.y + lineTop + middle - 0.5, width: width, height: 1).fill()
             }
-            // The head's rule a quarter line below the last row.
+            // The head's rule a quarter line below the last row, on whole device pixels.
             if rule.closes {
                 head.setFill()
-                NSRect(x: left, y: point.y + layoutFragmentFrame.height + quarter - 0.5, width: width, height: 1).fill()
+                NSRect(x: left, y: ((point.y + layoutFragmentFrame.height + quarter - 0.5) / pixel).rounded() * pixel, width: width, height: 1).fill()
             }
             // One device pixel at the middle of the space above a body row.
             if rule.kind == .body, lineTop > 0 {
-                let pixel = 1 / max(abs(context.convertToDeviceSpace(CGSize(width: 1, height: 1)).width), 1)
                 rule.color.withAlphaComponent(0.6).setFill()
                 NSRect(x: left, y: ((point.y + lineTop / 2) / pixel).rounded(.down) * pixel, width: width, height: pixel).fill()
+            }
+            // Each cell's chips, then the text over them.
+            ground.setFill()
+            for cell in rule.cells {
+                let origin = frame(of: cell).origin
+                context.saveGState()
+                context.translateBy(x: point.x + origin.x, y: point.y + origin.y)
+                for chip in cell.chips { NSBezierPath(cgPath: chip).fill() }
+                context.restoreGState()
             }
             for cell in rule.cells + rule.pipes {
                 cell.text.draw(with: frame(of: cell).offsetBy(dx: point.x, dy: point.y), options: .usesLineFragmentOrigin)
@@ -291,18 +349,17 @@ final class BlockFragment: NSTextLayoutFragment {
         return CGRect(x: tableStart + cell.x, y: top, width: cell.width, height: layoutFragmentFrame.height - top)
     }
 
-    /// A task's box, in this fragment's coordinates: a 0.75 em square centered 0.75 em left of the item's text, on the
-    /// first line's x-height middle, where a sibling bullet sits.
+    /// A task's box, in this fragment's coordinates: a 0.75 em square centered 0.75 em left of the item's text, where a
+    /// sibling bullet sits, standing on the first line's baseline.
     var taskBoxRect: CGRect? {
         guard case .task = line.role, let text = textLineFragments.first,
             let style = text.attributedString.attribute(.paragraphStyle, at: text.characterRange.location, effectiveRange: nil) as? NSParagraphStyle
         else { return nil }
-        let (size, xHeight) = MainActor.assumeIsolated { (ThemeStore.shared.bodyFont.pointSize, ThemeStore.shared.bodyFont.xHeight) }
+        let size = MainActor.assumeIsolated { ThemeStore.shared.bodyFont.pointSize }
         let side = (0.75 * size).rounded()
         let bounds = text.typographicBounds
         // The paragraph's first character starts at its first line's head indent.
         let x = textStart - style.firstLineHeadIndent + style.headIndent - (0.75 * size).rounded()
-        let y = bounds.minY + text.glyphOrigin.y - xHeight / 2
-        return CGRect(x: x - side / 2, y: y - side / 2, width: side, height: side)
+        return CGRect(x: x - side / 2, y: bounds.minY + text.glyphOrigin.y - side, width: side, height: side)
     }
 }

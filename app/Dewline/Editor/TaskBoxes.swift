@@ -109,14 +109,19 @@ final class TaskBoxElement: NSAccessibilityElement {
 }
 
 extension EditorTextView {
-    /// The checked character of the box drawn at `point`, in this view's coordinates.
+    /// The checked character of the box drawn at `point`, in this view's coordinates: a point on its item's first line,
+    /// from 3 pt left of the box to the label's text.
     func taskBox(at point: NSPoint) -> Int? {
         guard !styler.showsSource, let layout = textLayoutManager, let content = layout.textContentManager else { return nil }
         let inContainer = CGPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
         guard let fragment = layout.textLayoutFragment(for: inContainer) as? BlockFragment, case .task(let task) = fragment.line.role,
-            let box = fragment.taskBoxRect?.offsetBy(dx: fragment.layoutFragmentFrame.minX, dy: fragment.layoutFragmentFrame.minY),
-            box.insetBy(dx: -3, dy: -3).contains(inContainer)
+            let box = fragment.taskBoxRect, let line = fragment.textLineFragments.first,
+            let style = line.attributedString.attribute(.paragraphStyle, at: line.characterRange.location, effectiveRange: nil) as? NSParagraphStyle
         else { return nil }
+        // The label starts at the paragraph's head indent.
+        let label = fragment.textStart - style.firstLineHeadIndent + style.headIndent
+        let target = CGRect(x: box.minX - 3, y: line.typographicBounds.minY, width: label - box.minX + 3, height: line.typographicBounds.height)
+        guard target.offsetBy(dx: fragment.layoutFragmentFrame.minX, dy: fragment.layoutFragmentFrame.minY).contains(inContainer) else { return nil }
         return content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location) + task.at + 1
     }
 

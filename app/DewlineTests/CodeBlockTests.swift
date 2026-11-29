@@ -279,6 +279,7 @@ struct CodeBlockTests {
         #expect(abs(narrow.minX - start) <= 0.5 && abs(narrow.maxX - end) <= 0.5, "the well \(narrow), the column \(start)...\(end)")
         for width: CGFloat in [900, 1440] {
             editor.window.setContentSize(NSSize(width: width, height: 640))
+            view.scrollRangeToVisible(text.range(of: rust))
             view.textLayoutManager?.textViewportLayoutController.layoutViewport()
             let well = try editor.well("pub fn", "now + wait")
             print("At \(width): the Rust well from \(well.minX), \(well.width) wide, to \(well.maxX); the text edge \(start), the column's edge \(end), the room's \(right)")

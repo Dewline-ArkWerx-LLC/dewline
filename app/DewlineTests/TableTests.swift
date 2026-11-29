@@ -508,14 +508,14 @@ struct TableTests {
         #expect(abs(drawnInk - plainInk) <= 0.5, "drawn text \(drawnInk) below its row's top, unwrapped \(plainInk)")
     }
 
-    /// Item 6: in the Setting table the head rule and a body hairline run a chip's pad past the table on each side, over
-    /// the ground of the code chip that starts its first column.
+    /// Item 6: in the Setting and the Attempt tables the head rule and a body hairline run from the table's start to a
+    /// chip's pad past its end, and the code chip that opens the Setting table's first column keeps its ground in its
+    /// cell.
     @Test func theRulesReachPastTheChips() throws {
         let editor = Editor(Self.backoff, caret: 0, width: 1440, height: 900)
         let view = editor.view
         let pad = MarkdownStyler.chipPad
-        let chip = try editor.glyphX(at: editor.find("max_attempts").location) - pad
-        for row in ["|---|:-:|", "| `max_backoff`"] {
+        for row in ["|---|:-:|", "| `max_backoff`", "|--:|", "| 4 |"] {
             let fragment = try #require(editor.fragment(at: editor.find(row).location) as? BlockFragment)
             guard case .table(let rule) = fragment.line.role else { Issue.record("no rule on \(row)"); continue }
             let drawn = try Drawn(fragment)
@@ -524,12 +524,16 @@ struct TableTests {
             let inked = stride(from: drawn.bounds.minX, to: drawn.bounds.maxX, by: 1 / drawn.scale).filter { drawn.pixel(x: $0, y: y)[3] > 0 }
             let origin = view.textContainerOrigin.x + fragment.layoutFragmentFrame.minX
             let (left, right) = (origin + (inked.first ?? .infinity), origin + (inked.last ?? -.infinity) + 1 / drawn.scale)
-            let end = origin + fragment.tableStart + rule.width
-            #expect(left <= chip + 0.5 && right >= end + pad - 0.5, "\(row)'s rule from \(left) to \(right), the chip from \(chip), the table's end at \(end)")
+            let (start, end) = (origin + fragment.tableStart, origin + fragment.tableStart + rule.width)
+            #expect(abs(left - start) <= 0.5 && abs(right - end - pad) <= 0.5, "\(row)'s rule from \(left) to \(right), the table from \(start) to \(end)")
         }
+        let cell = try #require(editor.fragment(at: editor.find("| `max_attempts`").location) as? BlockFragment)
+        let start = view.textContainerOrigin.x + cell.layoutFragmentFrame.minX + cell.tableStart
+        let chip = try #require(view.codeChips(in: editor.find("`max_attempts`")).first).rect
+        #expect(abs(chip.minX - start) <= 0.5, "the chip from \(chip.minX), its cell from \(start)")
     }
 
-    /// Item 7: a table's last body row closes it with a hairline of one device pixel a quarter line below it, and no
+    /// Item 7: a table's last body row closes it with the head's rule, 1 pt centered a quarter line below it, and no
     /// other row does.
     @Test func onlyTheLastRowCloses() throws {
         let editor = Editor(Self.backoff, caret: 0, width: 1440, height: 900)
@@ -539,14 +543,25 @@ struct TableTests {
             ["| Endpoint", "|---|---|---|---|---|", "| `POST /v1/events`", "| `POST /v1/batch`"],
         ]
         for rows in tables {
+            let delimiter = try #require(editor.fragment(at: editor.find(rows[1]).location) as? BlockFragment)
+            let head = try Drawn(delimiter, scale: 2).pixel(x: delimiter.tableStart + 20, y: delimiter.lineTop + (line / 4).rounded())
             for row in rows {
                 let fragment = try #require(editor.fragment(at: editor.find(row).location) as? BlockFragment)
                 guard case .table(let rule) = fragment.line.role else { Issue.record("no rule on \(row)"); continue }
                 let last = row == rows.last
                 #expect(rule.closes == last, "\(row) closes: \(rule.closes)")
                 let foot = fragment.layoutFragmentFrame.height
-                let below = try Drawn(fragment).inked(left: fragment.tableStart + 1, right: fragment.tableStart + 40, top: foot)
-                #expect(last ? below.count == 1 && abs((below.first ?? 0) - foot - line / 4) <= 0.5 : below.isEmpty, "\(row) inks \(below) below its foot at \(foot)")
+                let drawn = try Drawn(fragment, scale: 2)
+                let below = drawn.inked(left: fragment.tableStart + 1, right: fragment.tableStart + 40, top: foot)
+                guard last else {
+                    #expect(below.isEmpty, "\(row) inks \(below) below its foot at \(foot)")
+                    continue
+                }
+                let middle = ((below.first ?? 0) + (below.last ?? 0) + 1 / drawn.scale) / 2
+                let ink = drawn.pixel(x: fragment.tableStart + 20, y: foot + line / 4)
+                #expect(
+                    below.count == 2 && abs(middle - foot - line / 4) <= 0.25 && zip(ink, head).allSatisfy { abs($0 - $1) <= 0.02 },
+                    "\(row) inks \(below) below its foot at \(foot), \(ink) against the head rule's \(head)")
             }
         }
     }
@@ -830,10 +845,10 @@ struct TableTests {
     }
 
     /// Item 1: the wide table at 1440, then at 900 through the column's fit: the long head in 3 lines or fewer and no
-    /// taller than the body rows, every drawn cell inside the container and the bleed left of the text edge, and with the
-    /// caret in row 1, column 3 as the window narrows, every column where the fit without the caret puts it. The drawn
-    /// "10 s" keeps its number and unit together. At 660, the editor's width beside the sidebar in a 900 pt window, the
-    /// head still holds.
+    /// taller than the body rows, the table no taller than with its head held to any of 2 to 4 lines, every drawn cell
+    /// inside the container and the bleed left of the text edge, and with the caret in row 1, column 3 as the window
+    /// narrows, every column where the fit without the caret puts it. The drawn "10 s" keeps its number and unit
+    /// together. At 660, the editor's width beside the sidebar in a 900 pt window, the head still holds.
     @Test func aWideTableFitsAgainWhenTheWindowNarrows() throws {
         let note = Self.backoff + "\nAfter the table.\n"
         let editor = Editor(note, caret: (note as NSString).range(of: "After the table.").location, width: 1440, height: 900)
@@ -857,7 +872,19 @@ struct TableTests {
             #expect(heights[0] <= (heights.dropFirst().max() ?? 0) + 0.5, "the head row \(heights[0]) pt, the body rows \(heights.dropFirst()) at \(width)")
         }
         try headHolds(editor, at: 900)
+        // The table is no taller than with its head held to 2, 3 or 4 lines, and "Endpoint" stands within 2 lines of the
+        // head rule.
+        let line = ThemeStore.shared.bodyLineHeight
+        func height() throws -> CGFloat {
+            try rows.map { try #require(editor.fragment(at: $0).textLineFragments.first).typographicBounds.height }.reduce(0, +)
+        }
         let tables = editor.view.styler.tables
+        let shortest = try height()
+        print("TableTests: the wide table at 900 is \(shortest) pt tall")
+        let delimiter = try #require(editor.fragment(at: editor.find("|---|---|---|---|---|").location) as? BlockFragment)
+        let rule = editor.view.textContainerOrigin.y + delimiter.layoutFragmentFrame.minY + delimiter.lineTop + (line / 4).rounded()
+        let endpoint = try #require(fit["Endpoint"]).box
+        #expect(rule - endpoint.minY <= 2 * line + 0.5, "Endpoint's top at \(endpoint.minY), the head rule at \(rule)")
         let container = try #require(editor.view.textContainer)
         let (left, right) = (editor.edge - tables.bleed, editor.view.textContainerOrigin.x + container.size.width - container.lineFragmentPadding)
         for (text, (_, box)) in fit {
@@ -900,8 +927,9 @@ struct TableTests {
 
         """
 
-    /// Item 2: the README table's short cells keep one line, whether the table fits or wraps, and a long head wraps in
-    /// its own column, which is no wider than its widest body cell or a third of the head.
+    /// Item 2: the README table's short cells keep one line, whether the table fits or wraps, at 1440 it wraps from the
+    /// text edge in the room right of it, and a long head wraps in its own column, which is no wider than its widest body
+    /// cell or a third of the head.
     @Test func shortCellsKeepOneLineAndALongHeadWrapsInItsColumn() throws {
         let line = ThemeStore.shared.bodyLineHeight
         for width: CGFloat in [1440, 900] {
@@ -912,6 +940,14 @@ struct TableTests {
                     Issue.record("the README table does not wrap at 900")
                     continue
                 }
+            } else {
+                let fragment = try #require(editor.fragment(at: editor.find("| Web access").location) as? BlockFragment)
+                let container = try #require(editor.view.textContainer)
+                guard case .table(let rule) = fragment.line.role else { Issue.record("no rule on the README table"); continue }
+                let left = editor.view.textContainerOrigin.x + fragment.layoutFragmentFrame.minX + fragment.tableStart
+                #expect(
+                    abs(left - editor.edge) <= 0.5 && rule.width <= container.size.width - 2 * container.lineFragmentPadding + 0.5,
+                    "the README table from \(left), \(rule.width) wide, the text edge at \(editor.edge)")
             }
             for short in ["Publish (paid)", "Yes, with losses", "No (Electron)"] {
                 let at = editor.find(short).location
@@ -997,33 +1033,38 @@ struct TableTests {
         }
     }
 
-    /// Item 4: a table wider than the text column but within the room right of its edge starts at the text edge; one
-    /// wider than that room ends at the container's right edge and takes its overflow from the left margin, never more
-    /// than the bleed; a table that fits the column stays flush.
-    @Test func wideTablesStartAtTheTextEdge() throws {
-        func table(_ columns: ClosedRange<Int>) -> String {
+    /// Item 4: a table that fits right of the text edge starts there, on one line a row; a wider one whose least widths
+    /// fit there wraps and starts there too; one whose least widths do not fit wraps from the pane margin, the bleed left
+    /// of the text edge, to the container's right edge; a table that fits the column stays flush.
+    @Test func wideTablesHangFromTheTextEdgeOrThePaneMargin() throws {
+        func table(_ columns: ClosedRange<Int>, cell: (Int) -> String = { "cell \($0)" }) -> String {
             "| " + columns.map { "column \($0)" }.joined(separator: " | ") + " |\n|" + String(repeating: "---|", count: columns.count)
-                + "\n| " + columns.map { "cell \($0)" }.joined(separator: " | ") + " |\n"
+                + "\n| " + columns.map(cell).joined(separator: " | ") + " |\n"
         }
-        let note = "Intro\n\n\(table(1...7))\n\(table(11...20))\n| a | b |\n|---|---|\n| c | d |\n\nAfter\n"
+        let long = table(21...24) { "cell \($0) " + String(repeating: "of many words ", count: 8) }
+        let note = "Intro\n\n\(table(1...7))\n\(long)\n\(table(11...20))\n| a | b |\n|---|---|\n| c | d |\n\nAfter\n"
         let editor = Editor(note, caret: 0, width: 1200)
         let view = editor.view
         let container = try #require(view.textContainer)
         let bleed = view.styler.tables.bleed
         let (start, end) = (editor.edge, editor.edge + container.column - 2 * container.lineFragmentPadding)
         let room = container.size.width - 2 * container.lineFragmentPadding
-        func table(_ row: String) throws -> (left: CGFloat, width: CGFloat) {
+        func table(_ row: String) throws -> (left: CGFloat, width: CGFloat, wraps: Bool) {
             let fragment = try #require(editor.fragment(at: editor.find(row).location) as? BlockFragment)
             guard case .table(let rule) = fragment.line.role else { throw CocoaError(.featureUnsupported) }
-            return (view.textContainerOrigin.x + fragment.layoutFragmentFrame.minX + fragment.tableStart, rule.width)
+            return (view.textContainerOrigin.x + fragment.layoutFragmentFrame.minX + fragment.tableStart, rule.width, !rule.cells.isEmpty)
         }
         let wide = try table("| cell 1 ")
-        #expect(wide.width > end - start && wide.width <= room, "the table \(wide.width) wide, the column \(end - start), the room \(room)")
+        #expect(!wide.wraps && wide.width > end - start && wide.width <= room, "the table \(wide.width) wide, the column \(end - start), the room \(room)")
         #expect(abs(wide.left - start) <= 0.5, "the table from \(wide.left), the text edge at \(start)")
+        let wrapped = try table("| cell 21 ")
+        #expect(wrapped.wraps && wrapped.width <= room + 0.5, "the table \(wrapped.width) wide, the room \(room)")
+        #expect(abs(wrapped.left - start) <= 0.5, "the table from \(wrapped.left), the text edge at \(start)")
         let broad = try table("| cell 11 ")
-        let overflow = broad.width - room
-        #expect(overflow > 0 && overflow <= bleed, "the table \(broad.width) wide, the room \(room) and the bleed \(bleed)")
-        #expect(abs(start - broad.left - overflow) <= 0.5 && abs(broad.left + broad.width - (start + room)) <= 0.5, "the table from \(broad.left), \(broad.width) wide, the text edge at \(start), the room \(room)")
+        #expect(broad.wraps && bleed > 0, "the table wraps: \(broad.wraps), the bleed \(bleed)")
+        #expect(
+            abs(start - broad.left - bleed) <= 0.5 && abs(broad.left + broad.width - (start + room)) <= 0.5,
+            "the table from \(broad.left), \(broad.width) wide, the text edge at \(start), the bleed \(bleed), the room \(room)")
         #expect(abs(try table("| c |").left - start) <= 0.5)
     }
 

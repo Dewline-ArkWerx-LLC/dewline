@@ -299,8 +299,8 @@ final class EditorTextView: CaretTextView {
 
     /// Centers the column at the measure, with margins of at least 32 pt; a narrower view fills. Code blocks and tables
     /// wider than the column start at its edge and run right to the container's edge, 32 pt from the pane's right edge.
-    /// A code block wider than that room moves left by the excess, to 32 pt from the pane's left edge at most; a table
-    /// wraps its columns in that room, and starts at the pane's margin only when its narrowest columns do not fit there.
+    /// A code block wider than that room wraps in it; a table wraps its columns in that room, and starts at the pane's
+    /// margin only when its narrowest columns do not fit there.
     /// Typewriter lets the first and last lines scroll to the middle. Source mode's line numbers take the margin's left,
     /// and the text keeps its x. Returns whether the column or the room beside it changed.
     @discardableResult private func fitColumn(to width: CGFloat) -> Bool {
@@ -324,11 +324,11 @@ final class EditorTextView: CaretTextView {
         let prose = max(room - 2 * margin, 0)
         let wide = max(width - margin - 32, prose)
         let bleed = max(min(margin + padding - 32, wide - prose), 0)
+        let changed = container.prose != prose || container.size.width != wide || styler.tables.bleed != bleed
         styler.tables.prose = prose - 2 * padding
         styler.tables.bleed = bleed
-        guard container.prose != prose || container.size.width != wide || container.bleed != bleed else { return false }
+        guard changed else { return false }
         container.prose = prose
-        container.bleed = bleed
         container.size = NSSize(width: wide, height: .greatestFiniteMagnitude)
         return true
     }
@@ -818,13 +818,27 @@ final class EditorTextView: CaretTextView {
         updateFocus()
     }
 
+    /// A caret in a wrapped table row's cell, which its arrival lays out as text in its column, takes the downstream
+    /// affinity, so at a wrap in the cell it draws at the start of the next line rather than at the end of the one above.
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
-        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        let cell = ranges.count == 1 && ranges[0].rangeValue.length == 0 && isInWrappedCell(ranges[0].rangeValue.location)
+        super.setSelectedRanges(ranges, affinity: cell ? .downstream : affinity, stillSelecting: stillSelecting)
         guard !stillSelecting else { return }
         typeInTheCaretsLine()
         marks.caretMoved()
         updateFocus()
         centerCaretSoon()
+    }
+
+    /// Whether `location` is in the text of a wrapped table row's cell: the caret's, or one the caret lays out when it
+    /// arrives.
+    private func isInWrappedCell(_ location: Int) -> Bool {
+        let storage = textStorage!
+        guard location < storage.length, let line = storage.attribute(.dewlineBlock, at: location, effectiveRange: nil) as? BlockLine,
+            case .table(let rule) = line.role
+        else { return false }
+        let at = location - storage.mutableString.paragraphRange(for: NSRange(location: location, length: 0)).location
+        return (rule.cells.map(\.source) + [rule.live].compactMap { $0 }).contains { NSLocationInRange(at, $0) }
     }
 
     /// Return breaks the line with CRLF in a note whose lines end that way. An empty line after the break is fresh.
@@ -1208,8 +1222,6 @@ private final class Snapshot: NSView {
 /// to `prose`, the column the margins center.
 final class MeasureContainer: NSTextContainer {
     var prose = CGFloat.greatestFiniteMagnitude
-    /// The room a code block or table wider than `prose` takes from each margin.
-    var bleed: CGFloat = 0
 
     /// Sets each paragraph of `styled` but a fenced code block's, a laid-out table row's and a callout's, which wraps
     /// inside its well, to wrap `measure` points from the column's start, which a hanging paragraph lays out its hang
@@ -1316,7 +1328,7 @@ private final class Fragments: NSObject, NSTextLayoutManagerDelegate {
     }
 }
 
-/// A fenced code block's line, which starts where the block's well does: left of the column when the well breaks out.
+/// A fenced code block's line, which wraps at its well's right edge.
 private final class CodeFragment: NSTextLayoutFragment {
     private let code: CodeWell
 
@@ -1333,16 +1345,10 @@ private final class CodeFragment: NSTextLayoutFragment {
         textLayoutManager?.textContainer as? MeasureContainer
     }
 
-    override var leadingPadding: CGFloat {
-        -(container?.well(code).shift ?? 0)
-    }
-
-    /// Its lines wrap at the well's right edge, short of the container's: the column's edge less what the well runs
-    /// past it.
+    /// Its lines wrap at the well's right edge, short of the container's.
     override var trailingPadding: CGFloat {
         guard let container else { return 0 }
-        let well = container.well(code)
-        return container.size.width - container.column - (well.width - (container.column - 2 * container.lineFragmentPadding) - well.shift)
+        return container.size.width - 2 * container.lineFragmentPadding - container.well(code)
     }
 }
 

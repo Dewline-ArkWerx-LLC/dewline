@@ -245,6 +245,51 @@ struct HideSyntaxTests {
         editor.expectTextKitUnchanged()
     }
 
+    /// A code span's hidden backticks keep its chip's room past the code, 0.2 em, but none where the code opens a
+    /// paragraph's, an item's or a table cell's text, so its glyphs start on that edge, and 1 pt against punctuation that
+    /// hugs it. A reveal takes the kern off; hiding again puts the same one back.
+    @Test func hiddenBackticksKernByTheirNeighbors() {
+        let pad = MarkdownStyler.chipPad
+        let cases: [(text: String, kerns: [CGFloat])] = [
+            ("See (`app/`, then.", [1, 1]),
+            ("A `code` span and “`quoted`”…", [pad, pad, 1, 1]),
+            ("`code` leads.", [0, pad]),
+            ("- `deliveries` table\n  - `id` field\n- [ ] `cargo test` passes", [0, pad, 0, pad, 0, pad]),
+            ("| `max_attempts` | 12 |\n|---|---|\n| `jitter` | 0.1 |", [0, pad, 0, pad]),
+        ]
+        for (text, kerns) in cases {
+            let source = text + "\n\nEnd\n"
+            let editor = Editor(source, caret: source.utf16.count)
+            let storage = editor.view.textStorage!
+            let string = source as NSString
+            let backticks = (0..<string.length).filter { string.character(at: $0) == 0x60 }
+            let kern = { (at: Int) in storage.attribute(.kern, at: at, effectiveRange: nil) as? CGFloat ?? 0 }
+            #expect(backticks.map(kern) == kerns, "\(text.debugDescription)")
+            editor.place(backticks[0] + 2)
+            #expect(storage.attribute(.kern, at: backticks[0], effectiveRange: nil) == nil, "\(text.debugDescription) revealed")
+            editor.place(source.utf16.count)
+            #expect(backticks.map(kern) == kerns, "\(text.debugDescription) hidden again")
+            editor.expectTextKitUnchanged()
+        }
+    }
+
+    /// A table too wide for the column draws its rows' cells and hides their source, which takes no spelling state;
+    /// the same word in prose does.
+    @Test func hiddenTableSourceTakesNoSpellingState() throws {
+        let row = "| `POST /v1/events` | retry with backoff, record the wrongg status code and the first 200 bytes of the body | page platform on-call, then email the subscriber's listed contact |"
+        let text = "| Endpoint | Behavior on 5xx | Escalation when the subscriber stays down for more than an hour |\n|---|---|---|\n\(row)\n\nA wrongg word.\n"
+        let editor = Editor(text, caret: text.utf16.count)
+        let storage = editor.view.textStorage!
+        let string = text as NSString
+        let (hidden, prose) = (string.range(of: "wrongg"), string.range(of: "wrongg", options: .backwards))
+        try #require((storage.attribute(.font, at: hidden.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 1 < 1, "the row wraps and hides its source")
+        let spelling = NSAttributedString.SpellingState.spelling.rawValue
+        let styler = editor.view.styler
+        #expect(styler.textView(editor.view, shouldSetSpellingState: spelling, range: hidden) == 0)
+        #expect(styler.textView(editor.view, shouldSetSpellingState: spelling, range: prose) == spelling)
+        editor.expectTextKitUnchanged()
+    }
+
     @Test func editsAtSpanEdgesLeaveTheCaretAfterTheEdit() {
         let type = { (text: String) in { (view: EditorTextView) in view.insertText(text, replacementRange: view.selectedRange()) } }
         let cases: [(String, Int, (EditorTextView) -> Void, String, Int)] = [

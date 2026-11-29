@@ -624,6 +624,38 @@ struct TextRhythmTests {
         }
     }
 
+    /// A quote, callout or code block right under one of them stands a line off it, frame to frame: a quote's rule runs
+    /// its lines' height, and a callout's well and a code block's run past theirs. Under a paragraph a quote still sits
+    /// half a line down.
+    @Test func framedBlocksStandALineApart() throws {
+        let store = ThemeStore.shared
+        try #require(store.bodySize == 16 && store.lineHeight == 1.5, "the defaults")
+        let line = store.bodyLineHeight
+        let text = "> A quote.\n\n> [!note] Title\n> Body.\n\n```\nlet x = 1\n```\n\n> Another quote.\n"
+        let editor = try Rhythm(text, caret: text.utf16.count)
+        defer { editor.close() }
+        let storage = try #require(editor.view.textStorage)
+        func extent(_ key: NSAttributedString.Key, at index: Int) -> (top: NSRect, bottom: NSRect) {
+            var whole = NSRange()
+            storage.attribute(key, at: index, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
+            return (editor.firstRect(NSRange(location: whole.location, length: 0)), editor.firstRect(NSRange(location: NSMaxRange(whole) - 1, length: 0)))
+        }
+        let quote = try editor.line(at: editor.at("A quote."))
+        let callout = extent(.dewlineCallout, at: editor.at("Title"))
+        let calloutWell = editor.view.calloutWell(top: callout.top, bottom: callout.bottom)
+        let code = extent(.dewlineCode, at: editor.at("let x"))
+        let well = try #require(storage.attribute(.dewlineCode, at: editor.at("let x"), effectiveRange: nil) as? CodeWell)
+        let codeWell = editor.view.codeWell(well, top: code.top, bottom: code.bottom)
+        let after = try editor.line(at: editor.at("Another quote."))
+        #expect(abs(calloutWell.minY - quote.maxY - line) <= 0.5, "\(calloutWell.minY - quote.maxY) pt from the quote to the callout")
+        #expect(abs(codeWell.minY - calloutWell.maxY - line) <= 0.5, "\(codeWell.minY - calloutWell.maxY) pt from the callout to the code")
+        #expect(abs(after.minY - codeWell.maxY - line) <= 0.5, "\(after.minY - codeWell.maxY) pt from the code to the quote")
+        let under = try Rhythm("Para.\n\n> A quote.\n")
+        defer { under.close() }
+        let (paragraph, quoted) = try (under.line(at: 0), under.line(at: under.at("A quote.")))
+        #expect(abs(quoted.minY - paragraph.maxY - line / 2) <= 0.5, "\(quoted.minY - paragraph.maxY) pt from the paragraph to the quote")
+    }
+
     /// R10: a thematic break is a 1 pt rule 4 em wide, centered on the column at its line's middle, half a line from the
     /// text around it; the caret on its line shows its characters instead and moves no line.
     @Test func aThematicBreakIsACenteredRule() throws {

@@ -127,22 +127,85 @@ struct ConstructTests {
         editor.expectBytesKept()
     }
 
+    /// The title is semibold, H4's weight; a callout's body and a quote's are roman, in ink and in ink2.
     @Test func calloutsHideTheirTypeAndBoldTheirTitle() {
-        let text = "> [!warning] Careful now\n> body\n\nEnd"
-        let editor = Editor(text, caret: (text as NSString).length)
+        let text = "> [!warning] Careful now\n> body\n\nEnd\n\n> A quote\n"
+        let editor = Editor(text, caret: NSMaxRange((text as NSString).range(of: "End")))
         #expect([0, 2, 5, 11].allSatisfy { editor.hidden($0) })
         #expect(editor.attribute(.dewlineCallout, at: 14) as? String == "warning")
         #expect(editor.attribute(.dewlineCallout, at: 27) as? String == "warning")
         #expect(editor.attribute(.dewlineCallout, at: 33) == nil)
+        let store = ThemeStore.shared
         let title = editor.attribute(.font, at: 14) as! NSFont
-        #expect(title.fontDescriptor.symbolicTraits.contains(.bold))
+        #expect(title == store.heading(4).font, "the title is \(title)")
         let body = editor.attribute(.font, at: 27) as! NSFont
-        #expect(!body.fontDescriptor.symbolicTraits.contains(.bold))
+        #expect(!body.fontDescriptor.symbolicTraits.contains(.bold) && !body.fontDescriptor.symbolicTraits.contains(.italic), "the body is \(body)")
+        #expect(editor.color(at: 27) == store.color(.ink) && editor.color(at: 14) == store.color(.ink))
+        let quote = (text as NSString).range(of: "A quote").location
+        #expect(!(editor.attribute(.font, at: quote) as! NSFont).fontDescriptor.symbolicTraits.contains(.italic))
+        #expect(editor.color(at: quote) == store.color(.ink2))
         let titleIndent = (editor.attribute(.paragraphStyle, at: 14) as! NSParagraphStyle).firstLineHeadIndent
         let bodyIndent = (editor.attribute(.paragraphStyle, at: 27) as! NSParagraphStyle).firstLineHeadIndent
         #expect(titleIndent == bodyIndent + Constructs.iconSpace)
         editor.place(5)
         #expect(!editor.hidden(2) && !editor.hidden(5) && !editor.hidden(11), "the type shows under the caret")
+        editor.expectBytesKept()
+    }
+
+    /// A footnote definition's `[^1]: ` hangs in the margin as a heading's markers do, so its text starts on the
+    /// column's edge under the text above. `[^`, `]:` and the blank are clear until the caret comes onto its line,
+    /// and then only their color changes; the label stays dim in both.
+    @Test func footnoteDefinitionsHangTheirLabel() throws {
+        let text = "Text[^1] more.\n\n[^1]: The note.\n"
+        let editor = Editor(text, caret: 0)
+        let storage = editor.view.textStorage!
+        let start = (text as NSString).range(of: "[^1]:").location
+        let note = start + 6
+        let ink3 = ThemeStore.shared.color(.ink3)
+        let marks = [start, start + 1, start + 3, start + 4, start + 5]
+        func caret(_ index: Int) -> NSRect {
+            editor.view.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
+        }
+        let (edge, hung) = (caret(0).minX, caret(note))
+        #expect(abs(hung.minX - edge) <= 0.5, "the note starts at \(hung.minX), the text above at \(edge)")
+        #expect(caret(start).minX < edge - 10, "the label's run starts at \(caret(start).minX)")
+        #expect(marks.allSatisfy { editor.color(at: $0) == .clear } && editor.color(at: start + 2) == ink3)
+        let baseline = try #require(editor.view.baseline(at: note))
+        let before = NSAttributedString(attributedString: storage)
+        editor.place(note + 2)
+        let shown = caret(note)
+        #expect(abs(shown.minX - hung.minX) <= 0.5 && abs(shown.minY - hung.minY) <= 0.5, "the note moved from \(hung) to \(shown)")
+        #expect(try abs(#require(editor.view.baseline(at: note)) - baseline) <= 0.5, "the note's baseline moved")
+        #expect(marks.allSatisfy { editor.color(at: $0) == ink3 } && editor.color(at: start + 2) == ink3)
+        let keys: [NSAttributedString.Key] = [
+            .font, .foregroundColor, .backgroundColor, .paragraphStyle, .underlineStyle, .strikethroughStyle, .kern, .baselineOffset,
+            .dewlineMarkerFont, .dewlineBlock, .dewlineQuote, .dewlineHang, .dewlineRule, .dewlineListMarker, .dewlineSkip,
+        ]
+        var changed: [(key: NSAttributedString.Key, at: Int)] = []
+        for offset in 0..<storage.length {
+            let (old, new) = (before.attributes(at: offset, effectiveRange: nil), storage.attributes(at: offset, effectiveRange: nil))
+            changed += keys.filter { old[$0] as? NSObject != new[$0] as? NSObject }.map { (key: $0, at: offset) }
+        }
+        #expect(changed.map(\.at) == marks && changed.allSatisfy { $0.key == .foregroundColor }, "\(changed)")
+        editor.expectBytesKept()
+    }
+
+    /// A label too long for the margin shrinks its run and hangs 2 em of it, so none of it sits left of the margin, and
+    /// the note sets in by the rest.
+    @Test func longFootnoteLabelsHangWithinTheMargin() {
+        let text = "Text[^smith2020] more.\n\n[^smith2020]: The note.\n"
+        let editor = Editor(text, caret: 0)
+        let start = (text as NSString).range(of: "[^smith2020]:").location
+        let note = start + 14
+        func caret(_ index: Int) -> NSRect {
+            editor.view.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
+        }
+        let (edge, em) = (caret(0).minX, ThemeStore.shared.bodySize)
+        let (run, hung) = (caret(start).minX, caret(note).minX)
+        #expect(run >= edge - 2 * em - 0.5, "the label's run starts at \(run), the text above at \(edge)")
+        #expect(hung > edge, "the note starts at \(hung), the text above at \(edge)")
+        editor.place(start + 3)
+        #expect(abs(caret(start).minX - run) <= 0.5 && abs(caret(note).minX - hung) <= 0.5, "the label moved with the caret on it")
         editor.expectBytesKept()
     }
 

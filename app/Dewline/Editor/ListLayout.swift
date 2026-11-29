@@ -8,10 +8,11 @@ enum ListLayout {
     /// later lines at text x, `quoteIndent` + d list steps, and its indentation at zero advance and no caret stop, so 2
     /// spaces, 4 spaces and a tab give the same x. A bullet's center sits 0.75 em left of the text, a number's delimiter
     /// ends 0.375 em left of it, a task's run ends at it, and a marker line under an item takes L/6 above it. `text`
-    /// is the storage's, for the line above the block; `widths` holds the runs measured so far.
+    /// is the storage's, for the line above the block; `widths` holds the runs measured so far; `selection` is in the
+    /// coordinates of `styled`.
     static func style(
         _ block: BlockMap.Block, offset: Int, in styled: NSMutableAttributedString, text: NSString, widths: inout [NSAttributedString: CGFloat],
-        quoteIndent: CGFloat
+        quoteIndent: CGFloat, selection: [NSRange]
     ) {
         let items = block.spans.filter { $0.kind == .item }.map { $0.shifted(by: offset) }
         guard !items.isEmpty else { return }
@@ -93,10 +94,16 @@ enum ListLayout {
                 return measure(NSUnionRange(range, next)) - measure(next)
             }
             // Where the marker starts and the text after it.
-            let start: CGFloat
+            var start: CGFloat
             var textStart = textX
+            // A task's run keeps its natural width, so its dash can start left of its level. Shown, it can start left of
+            // the column, where it hangs as a heading's markers do; hidden under its box, it starts no further left.
+            var hang: CGFloat = 0
             if task {
-                start = max(level, textX - advance(run))
+                start = textX - advance(run)
+                let shows = selection.contains { $0.location <= item.content.location + 3 && NSMaxRange($0) >= item.range.location }
+                hang = shows ? max(-start, 0) : 0
+                start = max(start, -hang)
             } else if isBullet(at: item.range.location, in: string) {
                 start = textX - (0.75 * em).rounded() - advance(marker) / 2
                 styled.addAttribute(.dewlineListMarker, value: depth, range: marker)
@@ -134,7 +141,8 @@ enum ListLayout {
                 styled.addAttribute(.dewlineListRoom, value: textX - start, range: NSRange(location: line.location, length: 1))
                 indent(line, first: max(start - shown(line), 0), head: textX, before: before, tabbed: hidden.tab)
             } else {
-                indent(line, first: start, head: textX, before: before, tabbed: hidden.tab)
+                indent(line, first: start + hang, head: textX + hang, before: before, tabbed: hidden.tab)
+                if hang > 0 { styled.addAttribute(.dewlineHang, value: hang, range: line) }
             }
             // Wrapped lines, lazy and indented continuation lines and the item's later paragraphs, at its text.
             var at = NSMaxRange(line)

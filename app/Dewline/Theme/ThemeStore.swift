@@ -28,6 +28,7 @@ final class ThemeStore {
     @ObservationIgnored private var colors: [Token: NSColor] = [:]
     @ObservationIgnored private var headings: [Int: Heading] = [:]
     @ObservationIgnored private var body: NSFont?
+    @ObservationIgnored private var footnote: NSFont?
     @ObservationIgnored private var code: [CGFloat: NSFont] = [:]
     @ObservationIgnored private var traited: [NSFont: [UInt32: NSFont]] = [:]
     @ObservationIgnored private var lines: [CGFloat: NSParagraphStyle] = [:]
@@ -90,6 +91,7 @@ final class ThemeStore {
         colors = [:]
         headings = [:]
         body = nil
+        footnote = nil
         code = [:]
         traited = [:]
         lines = [:]
@@ -153,6 +155,14 @@ final class ThemeStore {
         if let body { return body }
         let font = Faces.font(face, size: size)
         body = font
+        return font
+    }
+
+    /// A footnote definition's text: the body face at 0.875 of the body size, on the half-point grid.
+    var footnoteFont: NSFont {
+        if let footnote { return footnote }
+        let font = NSFont(descriptor: bodyFont.fontDescriptor, size: (0.875 * bodySize * 2).rounded() / 2) ?? bodyFont
+        footnote = font
         return font
     }
 
@@ -276,7 +286,7 @@ final class ThemeStore {
     /// -0.01 em tracking, H2 25 / 600, H3 20 / 600, H4 the body size in semibold, H5 the body size in semibold small caps
     /// when the body face has them, tracked +0.06 em, H6 the body size in italic; those weights and the optical size axis
     /// apply to Bricolage, and other faces set semibold. A line box is 1.2 times the size on the quarter-line grid, at
-    /// least a body line; the space above is 2, 1.75 and 1.5 lines for H1 to H3 and one line for the rest.
+    /// least a body line; the space above is 2, 1.75 and 1.5 lines for H1 to H3 and 1.25 lines for the rest.
     func heading(_ level: Int) -> Heading {
         if let heading = headings[level] { return heading }
         func step(_ steps: Double) -> CGFloat {
@@ -294,9 +304,9 @@ final class ThemeStore {
         case 1: (display(step(3), 620, opticalSize: 48), -0.01 * step(3), 2)
         case 2: (display(step(2), 600), 0, 1.75)
         case 3: (display(step(1), 600), 0, 1.5)
-        case 4: (Faces.font(bodyFace, size: bodySize, weight: .semibold), 0, 1)
-        case 5: (smallCaps(Faces.font(bodyFace, size: bodySize, weight: .semibold)), 0.06 * bodySize, 1)
-        default: (self.font(bodyFont, adding: .italic), 0, 1)
+        case 4: (Faces.font(bodyFace, size: bodySize, weight: .semibold), 0, 1.25)
+        case 5: (smallCaps(Faces.font(bodyFace, size: bodySize, weight: .semibold)), 0.06 * bodySize, 1.25)
+        default: (self.font(bodyFont, adding: .italic), 0, 1.25)
         }
         let line = bodyLineHeight, quarter = line / 4
         let markers = NSAttributedString(string: String(repeating: "#", count: level) + " ", attributes: [.font: font]).size().width

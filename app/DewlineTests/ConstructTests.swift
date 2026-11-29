@@ -154,7 +154,8 @@ struct ConstructTests {
 
     /// A footnote definition's `[^1]: ` hangs in the margin as a heading's markers do, so its text starts on the
     /// column's edge under the text above. `[^`, `]:` and the blank are clear until the caret comes onto its line,
-    /// and then only their color changes; the label stays dim in both.
+    /// and then only their color changes; the label stays dim in both. Its text sets at 0.875 of the body size in ink2,
+    /// on a body line.
     @Test func footnoteDefinitionsHangTheirLabel() throws {
         let text = "Text[^1] more.\n\n[^1]: The note.\n"
         let editor = Editor(text, caret: 0)
@@ -168,6 +169,13 @@ struct ConstructTests {
         }
         let (edge, hung) = (caret(0).minX, caret(note))
         #expect(abs(hung.minX - edge) <= 0.5, "the note starts at \(hung.minX), the text above at \(edge)")
+        let store = ThemeStore.shared
+        let font = try #require(editor.attribute(.font, at: note) as? NSFont)
+        let size = (0.875 * store.bodySize * 2).rounded() / 2
+        #expect(font.pointSize == size && font.familyName == store.bodyFont.familyName, "the note is \(font)")
+        #expect(editor.color(at: note) == store.color(.ink2), "the note's color")
+        #expect(abs(hung.height - store.bodyLineHeight) <= 0.5, "the note's line is \(hung.height) pt")
+        print("Footnote definition: \(font.pointSize) pt \(font.familyName ?? "") in \(editor.color(at: note) == store.color(.ink2) ? "ink2" : "ink"), line \(hung.height), from \(hung.minX - edge) at the edge")
         #expect(caret(start).minX < edge - 10, "the label's run starts at \(caret(start).minX)")
         #expect(marks.allSatisfy { editor.color(at: $0) == .clear } && editor.color(at: start + 2) == ink3)
         let baseline = try #require(editor.view.baseline(at: note))
@@ -187,6 +195,48 @@ struct ConstructTests {
             changed += keys.filter { old[$0] as? NSObject != new[$0] as? NSObject }.map { (key: $0, at: offset) }
         }
         #expect(changed.map(\.at) == marks && changed.allSatisfy { $0.key == .foregroundColor }, "\(changed)")
+        editor.expectBytesKept()
+    }
+
+    /// The blank after a footnote reference's raised label is a body word space: it advances as the same blank does
+    /// after a full stop, and the white from the label's ink to the next word's is the white a full stop leaves.
+    @Test func aFootnoteReferenceKeepsAWordSpaceAfterIt() throws {
+        let text = "A note sits here.[^1] The end. A stop sits here. The end.\n\n[^1]: The note.\n"
+        let editor = Editor(text, caret: 0)
+        let string = text as NSString
+        let (label, stop) = (string.range(of: "1] The").location, string.range(of: ". The", options: .backwards).location)
+        try #require(editor.hidden(label + 1), "the reference's ] is hidden")
+        /// Where CoreText sets the glyph of the character at `index` on its line, and its ink's left and right edges.
+        func glyph(_ index: Int) throws -> (x: CGFloat, left: CGFloat, right: CGFloat) {
+            let layout = try #require(editor.view.textLayoutManager)
+            let content = try #require(layout.textContentManager)
+            let location = try #require(content.location(content.documentRange.location, offsetBy: index))
+            layout.ensureLayout(for: NSTextRange(location: location))
+            let fragment = try #require(layout.textLayoutFragment(for: location))
+            let offset = index - content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+            let line = try #require(fragment.textLineFragments.first { NSLocationInRange(offset, $0.characterRange) })
+            var found: (x: CGFloat, left: CGFloat, right: CGFloat)?
+            for run in CTLineGetGlyphRuns(CTLineCreateWithAttributedString(line.attributedString.attributedSubstring(from: line.characterRange))) as! [CTRun] {
+                let count = CTRunGetGlyphCount(run)
+                var (positions, indices, glyphs) = ([CGPoint](repeating: .zero, count: count), [CFIndex](repeating: 0, count: count), [CGGlyph](repeating: 0, count: count))
+                CTRunGetPositions(run, CFRange(), &positions)
+                CTRunGetStringIndices(run, CFRange(), &indices)
+                CTRunGetGlyphs(run, CFRange(), &glyphs)
+                guard let at = indices.firstIndex(of: offset - line.characterRange.location) else { continue }
+                let font = (CTRunGetAttributes(run) as NSDictionary)[NSAttributedString.Key.font] as! NSFont
+                var box = CGRect.zero
+                CTFontGetBoundingRectsForGlyphs(font as CTFont, .horizontal, [glyphs[at]], &box, 1)
+                found = (positions[at].x, positions[at].x + box.minX, positions[at].x + box.maxX)
+            }
+            return try #require(found, "no glyph at \(index)")
+        }
+        let (blank, word) = try (glyph(label + 2), glyph(label + 3))
+        let (plainBlank, plainWord) = try (glyph(stop + 1), glyph(stop + 2))
+        let (advance, plainAdvance) = (word.x - blank.x, plainWord.x - plainBlank.x)
+        let (white, plainWhite) = try (word.left - glyph(label).right, plainWord.left - glyph(stop).right)
+        print("After a footnote reference: blank \(advance) pt, white \(white) pt; after a full stop: blank \(plainAdvance) pt, white \(plainWhite) pt")
+        #expect(abs(advance - plainAdvance) <= 0.5, "the blank after the reference advances \(advance), after a full stop \(plainAdvance)")
+        #expect(abs(white - plainWhite) <= 0.5, "\(white) pt of white after the reference, \(plainWhite) after a full stop")
         editor.expectBytesKept()
     }
 

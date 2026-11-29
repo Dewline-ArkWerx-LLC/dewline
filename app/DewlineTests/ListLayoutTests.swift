@@ -324,15 +324,15 @@ struct ListLayoutTests {
     }
 
     /// Code that opens a paragraph's, an item's or a task label's text keeps its chip inside that text's edge: the chip
-    /// starts on the edge and the code `chipPad` right of it. In mid-line the chip starts where the word space before it
-    /// ends, `chipPad` left of the code, as before.
+    /// starts on the edge and the code `chipPad` right of it, opened by one backtick or a run of them. In mid-line the
+    /// chip starts where the word space before it ends, `chipPad` left of the code, as before.
     @Test func codeThatOpensItsTextKeepsItsChipOnTheEdge() throws {
         let (step, pad) = (ThemeStore.shared.listStep, MarkdownStyler.chipPad)
-        let text = "`deliveries` opens a paragraph.\n\n- `deliveries` table\n  - `id` field\n- [ ] `cargo test` passes\n\nA mid-line `code` span.\n"
+        let text = "`deliveries` opens a paragraph.\n\n- `deliveries` table\n  - `id` field\n- [ ] `cargo test` passes\n- ``a`b`` ticks\n\nA mid-line `code` span.\n"
         let editor = try Lists(text)
         defer { editor.close() }
         let chips = editor.view.codeChips(in: NSRange(location: 0, length: text.utf16.count)).filter { !$0.button }.map { $0.rect }
-        let spans: [(code: String, edge: CGFloat?)] = [("deliveries` opens", 0), ("deliveries` table", step), ("id`", 2 * step), ("cargo", step), ("code`", nil)]
+        let spans: [(code: String, edge: CGFloat?)] = [("deliveries` opens", 0), ("deliveries` table", step), ("id`", 2 * step), ("cargo", step), ("a`b``", step), ("code`", nil)]
         try #require(chips.count == spans.count, "\(chips)")
         for (chip, span) in zip(chips, spans) {
             let code = editor.at(span.code)
@@ -414,6 +414,36 @@ struct ListLayoutTests {
                     editor.place(storage.length)
                     editor.edit { editor.view.toggleTask(at: box) }
                 }
+            }
+        }
+    }
+
+    /// With the caret in its brackets, a task's run keeps the face's natural width: `[` to `]` is the advance of `[ ` or
+    /// `[x`, and the dash to the label the advance of the whole run, so the dash starts left of its level, and left of the
+    /// column at depth 1 when the run is wider than a step. The label keeps the x it has with the caret elsewhere.
+    @Test(arguments: ["Seravek", "Charter", "Avenir Next"]) func aRevealedTaskKeepsItsBracketsWidth(face: String) throws {
+        try withBodyFace(face) {
+            let text = "- [ ] Open\n- [x] Done\n  - [ ] Nested open\n  - [x] Nested done\n\nEnd.\n"
+            let editor = try Lists(text)
+            defer { editor.close() }
+            let font = ThemeStore.shared.bodyFont
+            func advance(_ run: String, before next: String) -> CGFloat {
+                let width = { (text: String) in NSAttributedString(string: text, attributes: [.font: font]).size().width }
+                return width(run + next) - width(next)
+            }
+            for label in ["Open", "Done", "Nested open", "Nested done"] {
+                let at = editor.at(label)
+                let (dash, open, close) = (at - 6, at - 4, at - 2)
+                let mark = (text as NSString).substring(with: NSRange(location: open + 1, length: 1))
+                let hidden = try editor.x(at)
+                editor.place(open + 1)
+                let (shown, start, left, right) = try (editor.x(at), editor.x(dash), editor.x(open), editor.x(close))
+                let (brackets, run) = (advance("[" + mark, before: "]"), advance("- [\(mark)] ", before: String(label.prefix(1))))
+                print("\(face) \(label): [ to ] \(right - left) pt (natural \(brackets)), dash to label \(shown - start) pt (natural \(run)), dash at \(start), label at \(shown) (caret elsewhere \(hidden))")
+                #expect(abs(right - left - brackets) <= 0.5, "\(face) \(label): [ to ] \(right - left), the face's \(brackets)")
+                #expect(abs(shown - start - run) <= 0.5, "\(face) \(label): the run \(shown - start), the face's \(run)")
+                #expect(abs(shown - hidden) <= 0.5, "\(face) \(label): moved from \(hidden) to \(shown) with the caret in its brackets")
+                editor.place(text.utf16.count)
             }
         }
     }

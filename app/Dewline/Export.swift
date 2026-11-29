@@ -196,7 +196,7 @@ enum Export {
         let store = ThemeStore.shared
         let scheme = dark.map { "@media (prefers-color-scheme: dark) { :root { \($0.properties) } }\n" } ?? ""
         func px(_ value: CGFloat) -> String { String(format: "%gpx", Double(value)) }
-        let headings = (1...6).map { "h\($0) { margin: \(px(store.heading($0).spaceAbove)) 0 calc(var(--L) / 2); }" }.joined(separator: "\n")
+        let headings = (1...6).map { "h\($0) { margin: \(px(store.heading($0).spaceAbove)) 0 calc(var(--L) / \($0 < 4 ? 2 : 4)); }" }.joined(separator: "\n")
         return """
         :root { color-scheme: \(dark == nil ? "light" : "light dark"); --L: \(px(store.bodyLineHeight)); \(light.properties) }
         \(scheme)html { background: var(--paper); }
@@ -205,9 +205,9 @@ enum Export {
         a { color: var(--link); }
         code, pre { font-family: \(family(store.codeFace, "monospace")); font-size: 0.88em; background: var(--codeBackground); border-radius: 4px; }
         code { padding: 0.1em 0.3em; }
-        pre { padding: 0.8em 1em; white-space: pre-wrap; }
+        pre { padding: 0.8em 1em; white-space: pre-wrap; margin: 0 0 calc(var(--L) * 0.75); }
         pre code { padding: 0; background: none; font-size: 1em; }
-        p, ul, ol, pre, blockquote, table, figure, .math-display { margin: 0 0 calc(var(--L) / 2); }
+        p, ul, ol, blockquote, table, figure, .math-display { margin: 0 0 calc(var(--L) / 2); }
         \(headings)
         :is(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6) { margin-top: calc(var(--L) * 0.75); }
         body > :first-child { margin-top: 0; }
@@ -221,12 +221,13 @@ enum Export {
         td { border: 0; border-top: 0.5px solid var(--rule); padding: calc(var(--L) / 4) 0; }
         tr:last-child > td { padding-bottom: 0; }
         th + th, td + td { padding-left: 1.5em; }
+        th, td { vertical-align: top; }
         hr { border: 0; border-top: 1px solid var(--quoteRule); width: 4em; margin: calc(var(--L) / 2) auto; }
         img { max-width: 100%; }
         figure.diagram svg { max-width: 100%; height: auto; }
         img.math { vertical-align: middle; }
         .math-display { display: block; text-align: center; }
-        .footnote-definition { font-size: 0.9em; color: var(--ink2); }
+        .footnote-definition { font-size: 0.875em; color: var(--ink2); }
         """
     }
 

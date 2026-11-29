@@ -42,8 +42,9 @@ final class BlockLine: NSObject {
 
 /// A table line's rules, in points from its first column's start: the delimiter line's runs across the columns under the
 /// head (`across`) unless the caret shows its source, and a body row's hairline sits in the space above it. A line whose
-/// source starts with a pipe hangs that pipe `hang` left of the column. A row too wide for the text draws its cells,
-/// wrapped in their columns, but the caret's: its text is `live`, laid out in its column, and the row draws its pipes.
+/// source starts with a pipe hangs that pipe `hang` left of the column. A table wider than the text column starts
+/// `shift` left of it. A row too wide for the text draws its cells, wrapped in their columns, but the caret's: its
+/// text is `live`, laid out in its column, and the row draws its pipes.
 struct TableRule: Equatable {
     enum Kind {
         case head, delimiter, body
@@ -55,6 +56,7 @@ struct TableRule: Equatable {
     let color: NSColor
     var kind = Kind.body
     var hang: CGFloat = 0
+    var shift: CGFloat = 0
     var cells: [TableCell] = []
     var pipes: [TableCell] = []
     /// The caret's cell's text, from the paragraph's start.
@@ -78,7 +80,7 @@ struct TaskMark: Equatable {
     let label: String
     /// The open box's edge.
     let stroke: NSColor
-    /// The done box's edge and its check, drawn and never filled.
+    /// The done box's fill, under a white check.
     let check: NSColor
 }
 
@@ -221,21 +223,22 @@ final class BlockFragment: NSTextLayoutFragment {
             guard let box = taskBoxRect?.offsetBy(dx: point.x, dy: point.y) else { return }
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-            let outline = NSBezierPath(roundedRect: box.insetBy(dx: 0.75, dy: 0.75), xRadius: box.width * 0.22, yRadius: box.width * 0.22)
-            outline.lineWidth = 1.5
+            let radius = box.width * 0.22
             if task.checked {
-                task.check.setStroke()
-                outline.stroke()
+                task.check.setFill()
+                NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).fill()
                 let mark = NSBezierPath()
                 mark.move(to: NSPoint(x: box.minX + box.width * 0.25, y: box.minY + box.height * 0.52))
                 mark.line(to: NSPoint(x: box.minX + box.width * 0.43, y: box.minY + box.height * 0.7))
                 mark.line(to: NSPoint(x: box.minX + box.width * 0.76, y: box.minY + box.height * 0.3))
-                mark.lineWidth = 1.5
+                mark.lineWidth = 1.75
                 mark.lineCapStyle = .round
                 mark.lineJoinStyle = .round
-                task.check.setStroke()
+                NSColor.white.setStroke()
                 mark.stroke()
             } else {
+                let outline = NSBezierPath(roundedRect: box.insetBy(dx: 0.75, dy: 0.75), xRadius: radius, yRadius: radius)
+                outline.lineWidth = 1.5
                 task.stroke.setStroke()
                 outline.stroke()
             }
@@ -243,10 +246,11 @@ final class BlockFragment: NSTextLayoutFragment {
         }
     }
 
-    /// A table line's leading pipe hangs left of its first column.
+    /// A table line's leading pipe hangs left of its first column, and a table wider than the text column starts left
+    /// of it.
     override var leadingPadding: CGFloat {
         guard case .table(let rule) = line.role else { return super.leadingPadding }
-        return -rule.hang
+        return -rule.hang - rule.shift
     }
 
     /// Where the first line's text starts, in this fragment's coordinates.
@@ -256,10 +260,10 @@ final class BlockFragment: NSTextLayoutFragment {
     }
 
     /// Where a table line's first column starts, in this fragment's coordinates: past its hanging pipe, and at the
-    /// column's start in a wrapped row laid out for the caret's cell, whose text starts in its column as the cell aligns.
+    /// table's start in a wrapped row laid out for the caret's cell, whose text starts in its column as the cell aligns.
     var tableStart: CGFloat {
         guard case .table(let rule) = line.role else { return textStart }
-        guard rule.live == nil else { return (textLayoutManager?.textContainer?.lineFragmentPadding ?? 0) - layoutFragmentFrame.minX }
+        guard rule.live == nil else { return (textLayoutManager?.textContainer?.lineFragmentPadding ?? 0) - rule.shift - layoutFragmentFrame.minX }
         return textStart + rule.hang
     }
 
@@ -269,17 +273,17 @@ final class BlockFragment: NSTextLayoutFragment {
         return CGRect(x: tableStart + cell.x, y: top, width: cell.width, height: layoutFragmentFrame.height - top)
     }
 
-    /// A task's box, in this fragment's coordinates: a 0.75 em square centered 0.75 em left of the item's text, on the
+    /// A task's box, in this fragment's coordinates: a 0.875 em square centered 0.75 em left of the item's text, on the
     /// first line's x-height middle, where a sibling bullet sits.
     var taskBoxRect: CGRect? {
         guard case .task = line.role, let text = textLineFragments.first,
             let style = text.attributedString.attribute(.paragraphStyle, at: text.characterRange.location, effectiveRange: nil) as? NSParagraphStyle
         else { return nil }
         let (size, xHeight) = MainActor.assumeIsolated { (ThemeStore.shared.bodyFont.pointSize, ThemeStore.shared.bodyFont.xHeight) }
-        let side = (0.75 * size).rounded()
+        let side = (0.875 * size).rounded()
         let bounds = text.typographicBounds
         // The paragraph's first character starts at its first line's head indent.
-        let x = textStart - style.firstLineHeadIndent + style.headIndent - side
+        let x = textStart - style.firstLineHeadIndent + style.headIndent - (0.75 * size).rounded()
         let y = bounds.minY + text.glyphOrigin.y - xHeight / 2
         return CGRect(x: x - side / 2, y: y - side / 2, width: side, height: side)
     }

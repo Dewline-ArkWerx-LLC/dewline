@@ -34,6 +34,8 @@ final class EditorTextView: CaretTextView {
     let codeBar = CodeBar()
     private var centering = false
     private var dimmed = false
+    /// A live resize changed the column, and the tables fit it when the resize ends.
+    private var refitWaits = false
     /// Focus dims every block but the caret's.
     var focusMode = false {
         didSet { updateFocus() }
@@ -230,6 +232,12 @@ final class EditorTextView: CaretTextView {
         didSet { redrawViewport() }
     }
 
+    /// The container sits at its inset. TextKit 2 would move it right by what hangs left of it, a heading's markers or a
+    /// wide table, which the margin already holds.
+    override var textContainerOrigin: NSPoint {
+        NSPoint(x: textContainerInset.width, y: super.textContainerOrigin.y)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         let center = NotificationCenter.default
@@ -260,38 +268,55 @@ final class EditorTextView: CaretTextView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        fitColumn(to: newSize.width)
+        let refit = fitColumn(to: newSize.width)
         // A folded stamp under the note's last block hangs below the text.
         super.setFrameSize(NSSize(width: newSize.width, height: max(newSize.height, marks.reach)))
+        if refit { refitTables() }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        if refitWaits { refitTables() }
+    }
+
+    /// Fits each table to the column again; a live resize waits until it ends.
+    private func refitTables() {
+        refitWaits = inLiveResize
+        guard !inLiveResize, styler.code == nil, !styler.showsSource else { return }
+        for range in styler.tables.ranges { styler.restyleNow(range) }
     }
 
     /// Centers the column at the measure, with margins of at least 32 pt; a narrower view fills. Code blocks and tables
-    /// run on to 32 pt from the right edge. Typewriter lets the first and last lines scroll to the middle.
-    private func fitColumn(to width: CGFloat) {
+    /// wider than the column break out evenly into both margins, to 32 pt from the pane's edges. Typewriter lets the first
+    /// and last lines scroll to the middle. Source mode's line numbers take the margin's left, and the text keeps its x.
+    /// Returns whether the column or the room beside it changed.
+    @discardableResult private func fitColumn(to width: CGFloat) -> Bool {
         // Code starts at the line numbers, room left for the margin rules of changes.
         if styler.code != nil {
             if textContainerInset != NSSize(width: 24, height: 16) { textContainerInset = NSSize(width: 24, height: 16) }
-            return
+            return false
         }
         let padding = textContainer?.lineFragmentPadding ?? 0
+        let ruler = enclosingScrollView.map { $0.rulersVisible ? $0.verticalRulerView?.ruleThickness ?? 0 : 0 } ?? 0
         // The rail's width is kept out of the centering whether or not it takes the view's, overlay or legacy, so the
         // column stays put when the rail shows.
-        let room = min(width, (enclosingScrollView?.frame.width ?? width) - Rail.width)
+        let room = min(width + ruler, (enclosingScrollView?.frame.width ?? width) - Rail.width)
         let margin = max(32, ((room - ThemeStore.shared.measure) / 2 - padding).rounded(.down))
         let top: CGFloat = metaLine == nil ? 24 : 24 + Self.metaRoom
         let height = typewriterMode ? max(top, ((enclosingScrollView?.contentView.bounds.height ?? 0) / 2).rounded()) : top
-        if textContainerInset != NSSize(width: margin, height: height) {
-            textContainerInset = NSSize(width: margin, height: height)
-        }
-        if let container = textContainer as? MeasureContainer {
-            let prose = max(room - 2 * margin, 0)
-            let wide = max(width - margin - 32, prose)
-            if container.prose != prose || container.size.width != wide {
-                container.prose = prose
-                container.size = NSSize(width: wide, height: .greatestFiniteMagnitude)
-            }
-        }
-        placeMeta()
+        let inset = NSSize(width: max(margin - ruler, 0), height: height)
+        if textContainerInset != inset { textContainerInset = inset }
+        defer { placeMeta() }
+        guard let container = textContainer as? MeasureContainer else { return false }
+        let prose = max(room - 2 * margin, 0)
+        // The room a wide block takes from each margin.
+        let bleed = max(margin + padding - 32, 0)
+        styler.tables.prose = prose - 2 * padding
+        styler.tables.bleed = bleed
+        guard container.prose != prose || container.size.width != prose + bleed else { return false }
+        container.prose = prose
+        container.size = NSSize(width: prose + bleed, height: .greatestFiniteMagnitude)
+        return true
     }
 
     /// The meta line sits over the column's first line, as wide as the column.
@@ -372,8 +397,8 @@ final class EditorTextView: CaretTextView {
 
     /// The chips `drawCodeChips` fills in `visible`, line by line, in the view. A code span's chip runs `chipPad` past
     /// the glyphs that show, from 1 pt over the code's ascender to 1 pt under its descender; hidden, its backticks are
-    /// kerned to that room. A caret after a kerned character stands inside its kern, so a hidden span's chip runs from
-    /// the start of its opening backtick to the end of its code, and `chipPad` on.
+    /// kerned to make room for it. A caret after a kerned character stands inside its kern, so a hidden span's chip runs
+    /// from `chipPad` less its opening backticks' kerns before their start to the end of its code, and `chipPad` on.
     func codeChips(in visible: NSRange) -> [(rect: NSRect, button: Bool)] {
         let storage = textStorage!
         let text = storage.mutableString
@@ -391,10 +416,15 @@ final class EditorTextView: CaretTextView {
                 let end = content.location(start, offsetBy: drawn.length), let segments = NSTextRange(location: start, end: end)
             else { return }
             let pad = MarkdownStyler.chipPad
+            var opening: CGFloat = 0
+            for at in range.location..<NSMaxRange(code) {
+                guard hidden, text.character(at: at) == 0x60 else { break }
+                opening += storage.attribute(.kern, at: at, effectiveRange: nil) as? CGFloat ?? 0
+            }
             var first = true
             layout.enumerateTextSegments(in: segments, type: .standard, options: []) { _, frame, baseline, _ in
                 guard frame.width >= 0.5 else { return true }
-                let (left, right, rise): (CGFloat, CGFloat, CGFloat) = button ? (LinkCards.buttonPad, 0, 5) : (first && hidden ? 0 : pad, pad, 1)
+                let (left, right, rise): (CGFloat, CGFloat, CGFloat) = button ? (LinkCards.buttonPad, 0, 5) : (first && hidden ? pad - opening : pad, pad, 1)
                 first = false
                 let chip = NSRect(
                     x: frame.minX - left, y: frame.minY + baseline - font.ascender - rise, width: frame.width + left + right,
@@ -1157,9 +1187,9 @@ private final class Snapshot: NSView {
     }
 }
 
-/// The text container, as wide as the view less its margins on the left and 32 pt on the right. A fenced code
-/// block's lines and a laid-out table's rows take its width; every other paragraph wraps at the measure, so it keeps
-/// to `prose`, the column the margins center.
+/// The text container: `prose`, the column the margins center, and the room a wide block may take from the margin on its
+/// right, as much as it may take from the one on its left. A fenced code block's lines and a laid-out table's rows take
+/// its width; every other paragraph wraps at the measure, so it keeps to `prose`.
 final class MeasureContainer: NSTextContainer {
     var prose = CGFloat.greatestFiniteMagnitude
 
@@ -1203,10 +1233,10 @@ extension NSAttributedString.Key {
     static let dewlineQuote = NSAttributedString.Key("DewlineQuote")
 }
 
-/// The layout manager's delegate: `BlockFragments` lays out drawn blocks, a paragraph's hanging markers sit in the
-/// margin, a list item with a hidden bullet draws its dot with its own line, so the dot moves whenever the line does,
-/// and no line breaks between a hidden marker and the text it closes, such as a code span's closing backtick and the
-/// period after it.
+/// The layout manager's delegate: `BlockFragments` lays out drawn blocks, a code block's lines start at its well, a
+/// paragraph's hanging markers sit in the margin, a list item with a hidden bullet draws its dot with its own line, so the
+/// dot moves whenever the line does, and no line breaks between a hidden marker and the text it closes, such as a code
+/// span's closing backtick and the period after it, nor between a number and its unit.
 private final class Fragments: NSObject, NSTextLayoutManagerDelegate {
     private let blocks = BlockFragments()
 
@@ -1218,6 +1248,9 @@ private final class Fragments: NSObject, NSTextLayoutManagerDelegate {
         guard let paragraph = textElement as? NSTextParagraph, paragraph.attributedString.length > 0,
             paragraph.attributedString.attribute(.dewlineBlock, at: 0, effectiveRange: nil) == nil
         else { return blocks.textLayoutManager(textLayoutManager, textLayoutFragmentFor: location, in: textElement) }
+        if let code = paragraph.attributedString.attribute(.dewlineCode, at: 0, effectiveRange: nil) as? CodeWell {
+            return CodeFragment(code, textElement: textElement)
+        }
         if let hang = paragraph.attributedString.attribute(.dewlineHang, at: 0, effectiveRange: nil) as? CGFloat {
             return HangFragment(hang: hang, textElement: textElement)
         }
@@ -1236,8 +1269,33 @@ private final class Fragments: NSObject, NSTextLayoutManagerDelegate {
             at <= storage.mutableString.paragraphRange(for: NSRange(location: at, length: 0)).location + live.location {
             return false
         }
+        // A unit of 1 to 3 letters stays on the line of the number before it.
+        let text = storage.mutableString
+        if at >= 2, text.character(at: at - 1) == 0x20, (0x30...0x39).contains(text.character(at: at - 2)) {
+            var end = at
+            while end < min(text.length, at + 4), let letter = UnicodeScalar(text.character(at: end)), CharacterSet.letters.contains(letter) { end += 1 }
+            if (1...3).contains(end - at) { return false }
+        }
         guard (storage.attribute(.font, at: at, effectiveRange: nil) as? NSFont)?.pointSize ?? 1 < 1 else { return true }
         return [0x20, 0x09, 0x0A, 0x0D, 0xA0].contains(storage.mutableString.character(at: at - 1))
+    }
+}
+
+/// A fenced code block's line, which starts where the block's well does: left of the column when the well breaks out.
+private final class CodeFragment: NSTextLayoutFragment {
+    private let code: CodeWell
+
+    init(_ code: CodeWell, textElement: NSTextElement) {
+        self.code = code
+        super.init(textElement: textElement, range: textElement.elementRange)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("CodeFragment is built in code")
+    }
+
+    override var leadingPadding: CGFloat {
+        -(textLayoutManager?.textContainer?.well(code).shift ?? 0)
     }
 }
 

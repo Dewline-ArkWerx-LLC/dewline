@@ -1,8 +1,8 @@
 import AppKit
 
-/// Fenced code in Live: the block sits in a `codeBackground` well, as wide as the column or its widest line, up to the
-/// container's width, and its fence lines are the well's top and bottom padding, their text hidden while the selection
-/// is off them. A folded block keeps its fences. A Mermaid block is `RenderedBlocks`'.
+/// Fenced code in Live: the block sits in a `codeBackground` well, as wide as the column or its widest line, breaking out
+/// evenly into both margins up to the container's room, and its fence lines are the well's top and bottom padding, their
+/// text hidden while the selection is off them. A folded block keeps its fences. A Mermaid block is `RenderedBlocks`'.
 @MainActor
 final class CodeFences {
     private let map: BlockMap
@@ -88,7 +88,8 @@ final class CodeFences {
         }
     }
 
-    /// Each line of `code` wraps one indent past its own leading blanks, so wrapped code keeps its shape.
+    /// Each line of `code` wraps 8 columns past its own leading blanks, past the next nesting level's 4, so wrapped code
+    /// keeps its shape.
     private static func hang(_ code: NSRange, in styled: NSMutableAttributedString) {
         let text = styled.mutableString
         guard code.length > 0, let font = styled.attribute(.font, at: code.location, effectiveRange: nil) as? NSFont else { return }
@@ -105,7 +106,7 @@ final class CodeFences {
             }
             guard let style = styled.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle else { continue }
             let hanging = style.mutableCopy() as! NSMutableParagraphStyle
-            hanging.headIndent = style.firstLineHeadIndent + CGFloat(columns + 4) * space
+            hanging.headIndent = style.firstLineHeadIndent + CGFloat(columns + 8) * space
             styled.addAttribute(.paragraphStyle, value: hanging, range: line)
         }
     }
@@ -164,13 +165,22 @@ extension EditorTextView {
         }
     }
 
-    /// The well of `code` from the line at `top` to the one at `bottom`: from the column's start, as wide as the column or
-    /// the block's widest line, up to the container's width.
+    /// The well of `code` from the line at `top` to the one at `bottom`, as the container lays it out.
     func codeWell(_ code: CodeWell, top: NSRect, bottom: NSRect) -> NSRect {
         let padding = textContainer?.lineFragmentPadding ?? 0
-        let room = (textContainer?.size.width ?? 0) - 2 * padding
-        let width = min(max((textContainer?.column ?? 0) - 2 * padding, code.width), room)
-        return NSRect(x: textContainerOrigin.x + padding, y: top.minY, width: width, height: bottom.maxY - top.minY)
+        let well = textContainer?.well(code) ?? (shift: 0, width: 0)
+        return NSRect(x: textContainerOrigin.x + padding - well.shift, y: top.minY, width: well.width, height: bottom.maxY - top.minY)
+    }
+}
+
+extension NSTextContainer {
+    /// How far left of the column the well of `code` starts, and how wide it is: as wide as the column when its widest
+    /// line fits, else as that line, centered on the column, up to the room the container takes past the column on the
+    /// right on each side, where longer lines wrap.
+    func well(_ code: CodeWell) -> (shift: CGFloat, width: CGFloat) {
+        let column = self.column - 2 * lineFragmentPadding
+        let width = min(max(column, code.width), column + 2 * (size.width - self.column))
+        return ((width - column) / 2, width)
     }
 }
 

@@ -60,7 +60,8 @@ enum CodeFile {
 }
 
 /// Line numbers for a code file and for Source mode, in SF Mono `ink3` left of the text, one per paragraph at its
-/// first line. In a code file a marked change reads as a diff: "−" and the old numbers beside the old lines its ghost
+/// first line: at the ruler's edge beside a code file, and 12 pt left of a note's text, which keeps its x in the margin
+/// past the ruler. In a code file a marked change reads as a diff: "−" and the old numbers beside the old lines its ghost
 /// sets above the new ones, and "+" beside each line it wrote.
 final class LineNumbers: NSRulerView {
     private weak var textView: EditorTextView?
@@ -70,7 +71,7 @@ final class LineNumbers: NSRulerView {
     /// message on each; a change's stamp says the error on its lines.
     var errors: [Int: String] = [:] {
         didSet {
-            needsDisplay = true
+            redraw()
             textView?.marks.refresh()
         }
     }
@@ -100,11 +101,18 @@ final class LineNumbers: NSRulerView {
         guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
         update(storage.mutableString, edited: storage.editedRange, delta: storage.changeInLength)
         fit()
-        needsDisplay = true
+        redraw()
     }
 
+    /// The ruler and the numbers drawn past its edge.
     @objc private func redraw() {
-        needsDisplay = true
+        setNeedsDisplay(NSRect(x: 0, y: bounds.minY, width: max(bounds.width, numbersEnd), height: bounds.height))
+    }
+
+    /// Where each number ends, in this ruler's coordinates.
+    var numbersEnd: CGFloat {
+        guard let textView, textView.styler.code == nil else { return ruleThickness - 8 }
+        return convert(NSPoint(x: textView.textContainerOrigin.x + (textView.textContainer?.lineFragmentPadding ?? 0) - 12, y: 0), from: textView).x
     }
 
     /// The room a code file's "−" and "+" take left of the numbers.
@@ -196,10 +204,11 @@ final class LineNumbers: NSRulerView {
         let signs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ThemeStore.shared.color(.ink2)]
         let origin = textView.textContainerOrigin
         let diff = textView.marks.diff
+        let end = numbersEnd
         func draw(_ index: Int, sign: String?, baseline: CGFloat, style: [NSAttributedString.Key: Any]) {
             let y = convert(NSPoint(x: 0, y: baseline), from: textView).y - font.ascender
             let number = NSAttributedString(string: "\(index)", attributes: style)
-            number.draw(at: NSPoint(x: ruleThickness - 8 - number.size().width, y: y))
+            number.draw(at: NSPoint(x: end - number.size().width, y: y))
             if let sign { NSAttributedString(string: sign, attributes: signs).draw(at: NSPoint(x: 4, y: y)) }
         }
         layout.enumerateTextLayoutFragments(from: viewport.location) { fragment in

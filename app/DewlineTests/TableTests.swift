@@ -584,11 +584,11 @@ struct TableTests {
         #expect(!["3 apples", "v2", "1.", "", "12 %s"].contains(where: Tables.isNumber))
     }
 
-    /// T8: a task's box is 0.75 em square on the center of a bullet beside it, at each depth.
+    /// T8: a task's box is 0.875 em square on the center of a bullet beside it, at each depth.
     @Test func aTaskBoxSitsOnASiblingBulletsCenter() throws {
         let text = "- one\n- [ ] two\n  - three\n  - [x] four\n\nEnd\n"
         let editor = Editor(text, caret: text.utf16.count)
-        let side = (0.75 * ThemeStore.shared.bodySize).rounded()
+        let side = (0.875 * ThemeStore.shared.bodySize).rounded()
         for (bullet, word, task) in [("- one", "one", "- [ ] two"), ("  - three", "three", "  - [x] four")] {
             let item = try editor.fragment(at: editor.find(bullet).location)
             let drawn = try Drawn(item)
@@ -656,8 +656,8 @@ struct TableTests {
         #expect(drawn() == [true, true])
     }
 
-    /// T7: in a table too wide for a 900 pt window, the caret's cell is text wrapping in its own column while 40
-    /// characters are typed into it. No other cell of its row or above moves, nor the row's top; the rows under it move
+    /// T7: in a table too wide for a 900 pt window, the caret's cell is text wrapping in its own column while a sentence
+    /// is typed into it. No other cell of its row or above moves, nor the row's top; the rows under it move
     /// down only by what the cell's lines pass the row's height, once it outgrows its tallest neighbor. Find shows a word
     /// it finds in the cell.
     @Test func theCaretsCellInAWrappedTableIsTextInItsColumn() throws {
@@ -675,7 +675,7 @@ struct TableTests {
         let (top, height) = (try editor.lineBox(at: rows[1]).minY, drawnRow.layoutFragmentFrame.height - drawnRow.lineTop)
         let after = try editor.lineBox(at: editor.find("After the table.").location).minY
         editor.place(NSMaxRange(editor.find(cell)))
-        let added = " then retry the whole request once more."
+        let added = " then retry the whole request once more, and when that fails as well, park the event and page the platform on-call."
         for typed in 0...added.count {
             if typed > 0 {
                 editor.edit { view.insertText(String(Array(added)[typed - 1]), replacementRange: view.selectedRange()) }
@@ -768,6 +768,160 @@ struct TableTests {
                 }
             }
         }
+    }
+
+    /// Item 1: the wide table at 1440, then at 900 through the column's fit: every drawn cell inside the text column and
+    /// the bleed on each side of it, and with the caret in row 1, column 3 as the window narrows, every column where the
+    /// fit without the caret puts it. The drawn "10 s" keeps its number and unit together.
+    @Test func aWideTableFitsAgainWhenTheWindowNarrows() throws {
+        let note = Self.backoff + "\nAfter the table.\n"
+        let editor = Editor(note, caret: (note as NSString).range(of: "After the table.").location, width: 1440, height: 900)
+        var rows: [Int] { ["| Endpoint", "| `POST /v1/events`", "| `POST /v1/batch`"].map { editor.find($0).location } }
+        let cell = "retry with backoff, record the status code and the first 200 bytes of the body"
+        func resize(_ width: CGFloat) { editor.window.setContentSize(NSSize(width: width, height: 900)) }
+        let wide = try editor.drawnCells(rows)
+        resize(900)
+        let fit = try editor.drawnCells(rows)
+        try #require(fit.count == 15, "the wide table draws \(fit.count) cells at 900")
+        #expect(fit.contains { $0.value.box.width != wide[$0.key]?.box.width }, "the columns keep their 1440 widths")
+        let tables = editor.view.styler.tables
+        let (left, right) = (editor.edge - tables.bleed, editor.edge + tables.prose + tables.bleed)
+        for (text, (_, box)) in fit {
+            #expect(box.minX >= left - 0.5 && box.maxX <= right + 0.5, "\(text) at \(box), the table's room \(left)...\(right)")
+        }
+        #expect(fit["retry with backoff after a 10\u{00A0}s connect timeout"] != nil, "drawn \(fit.keys.sorted())")
+        resize(1440)
+        editor.place(editor.find(cell).location)
+        resize(900)
+        let careted = try editor.drawnCells(rows)
+        #expect(Set(careted.keys) == Set(fit.keys).subtracting([cell]), "drawn \(careted.keys.sorted())")
+        for (text, (_, box)) in careted {
+            let old = try #require(fit[text]).box
+            #expect(abs(box.minX - old.minX) <= 0.5 && abs(box.width - old.width) <= 0.5, "\(text) at \(box), \(old) with the caret elsewhere")
+        }
+        let column = try #require(fit[cell]).box
+        #expect(abs(try editor.glyphX(at: editor.find(cell).location) - column.minX) <= 0.5)
+    }
+
+    /// The README's comparison table.
+    static let readme = """
+        | | Obsidian | Notion | Dewline |
+        |---|---|---|---|
+        | Markdown with syntax hidden until the caret arrives | Yes | n/a | Yes |
+        | Open an existing vault or folder in place, no import | Yes | No | Yes |
+        | Wikilinks, embeds, #tags, callouts, front matter | Yes | Partial | Yes |
+        | Backlinks pane, graph view, Canvas, Bases | Yes | n/a | Backlinks pane only |
+        | Community plugins and themes | 2,000+ | Integrations | No, by design (four built-in themes) |
+        | Phone and tablet apps | Yes | Yes | No (edit the files in iA Writer or Working Copy) |
+        | Sync between your devices | Paid Sync | Cloud | Through iCloud Drive or git, device test pending ([how](https://dewline.arkwerx.com/docs/sync/)) |
+        | Databases, views, relations | Bases | Yes | No |
+        | Web access, public pages | Publish (paid) | Yes | No |
+        | Team workspace, permissions | No | Yes | No |
+        | Live co-editing | Plugins | Yes | No (off for now) |
+        | Works offline, files on disk | Yes | Limited | Yes |
+        | Export HTML, PDF, DOCX | PDF, plugins | Yes, with losses | Yes |
+        | Native Mac app | No (Electron) | No (Electron) | Yes (AppKit, TextKit 2) |
+
+        """
+
+    /// Item 2: the README table's short cells keep one line, whether the table fits or wraps, and a long head wraps in
+    /// its own column, which is no wider than its widest body cell.
+    @Test func shortCellsKeepOneLineAndALongHeadWrapsInItsColumn() throws {
+        let line = ThemeStore.shared.bodyLineHeight
+        for width: CGFloat in [1440, 900] {
+            let note = Self.readme + "\nAfter\n"
+            let editor = Editor(note, caret: (note as NSString).range(of: "After").location, width: width, height: 900)
+            if width == 900 {
+                guard case .table(let rule)? = editor.role(at: editor.find("| Web access").location), !rule.cells.isEmpty else {
+                    Issue.record("the README table does not wrap at 900")
+                    continue
+                }
+            }
+            for short in ["Publish (paid)", "Yes, with losses", "No (Electron)"] {
+                let at = editor.find(short).location
+                if case .table(let rule)? = editor.role(at: at), !rule.cells.isEmpty {
+                    for drawn in rule.cells where drawn.text.string == short {
+                        let height = drawn.text.boundingRect(with: NSSize(width: drawn.width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).height
+                        #expect(height < 1.5 * line, "\(short) sets \(height) pt in a \(drawn.width) pt column at \(width)")
+                    }
+                } else {
+                    let first = editor.rect(NSRange(location: at, length: 1)), last = editor.rect(NSRange(location: at + short.utf16.count - 1, length: 1))
+                    #expect(abs(first.minY - last.minY) < 1, "\(short) at \(width)")
+                }
+            }
+        }
+        let editor = Editor(Self.backoff, caret: 0, width: 1440, height: 900)
+        let cells = try ["| Endpoint", "| `POST /v1/events`", "| `POST /v1/batch`"].map { row -> [TableCell] in
+            guard case .table(let rule) = try #require(editor.fragment(at: editor.find(row).location) as? BlockFragment).line.role else { return [] }
+            return rule.cells
+        }
+        try #require(cells.allSatisfy { $0.count == 5 }, "the wide table does not wrap at 1440")
+        let head = cells[0][4]
+        let widest = cells.dropFirst().map { $0[4].text.size().width }.max() ?? 0
+        #expect(head.width <= widest.rounded(.up) + 0.5, "column 5 is \(head.width) wide, its widest body cell \(widest)")
+        let height = head.text.boundingRect(with: NSSize(width: head.width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).height
+        #expect(height > 1.5 * line, "the head sets \(height) pt")
+    }
+
+    /// Item 4: a wrapped row's hidden source carries no code chip, with the caret elsewhere and in its row, so no chip is
+    /// shorter than code is tall.
+    @Test func aWrappedRowsHiddenSourceDrawsNoChip() throws {
+        let note = Self.backoff + "\nAfter the table.\n"
+        let editor = Editor(note, caret: (note as NSString).range(of: "After the table.").location, width: 900, height: 900)
+        let view = editor.view
+        let storage = try #require(view.textStorage)
+        let table = try #require(view.styler.tables.range(at: editor.find("| Endpoint").location))
+        guard case .table(let rule)? = editor.role(at: editor.find("| `POST /v1/events`").location), let first = rule.cells.first else {
+            Issue.record("the wide table does not wrap at 900")
+            return
+        }
+        let code = try #require(first.text.attribute(.font, at: 1, effectiveRange: nil) as? NSFont)
+        for caret in [NSMaxRange(table) + 1, editor.find("retry with backoff, record").location] {
+            editor.place(caret)
+            storage.enumerateAttribute(.font, in: table) { value, run, _ in
+                guard (value as? NSFont)?.pointSize ?? 1 < 1 else { return }
+                storage.enumerateAttribute(.dewlineCodeChip, in: run) { chip, part, _ in
+                    #expect(chip == nil, "a code chip on the hidden \(part)")
+                }
+            }
+            for chip in view.codeChips(in: table) {
+                #expect(chip.rect.height >= code.ascender - code.descender, "a chip \(chip.rect) shorter than \(code)")
+            }
+        }
+    }
+
+    /// Item 3 and wide code wells: a table or code block wider than the text column overhangs it equally on both sides,
+    /// its code lines with it, and a table or code block that fits starts at the column's edge.
+    @Test func wideBlocksBreakOutEvenlyAndNarrowOnesStayFlush() throws {
+        let columns = 1...7
+        let wide = "| " + columns.map { "column \($0)" }.joined(separator: " | ") + " |\n|" + String(repeating: "---|", count: columns.count)
+            + "\n| " + columns.map { "cell \($0)" }.joined(separator: " | ") + " |\n"
+        let code = String(repeating: "let x = 1; ", count: 7) + "done"
+        let note = "Intro\n\n\(wide)\n```\n\(code)\n```\n\n| a | b |\n|---|---|\n| c | d |\n\n```\nshort\n```\n\nAfter\n"
+        let editor = Editor(note, caret: 0, width: 1200)
+        let view = editor.view
+        let storage = try #require(view.textStorage)
+        let container = try #require(view.textContainer)
+        let (start, end) = (editor.edge, editor.edge + container.column - 2 * container.lineFragmentPadding)
+        func table(_ row: String) throws -> (left: CGFloat, width: CGFloat) {
+            let fragment = try #require(editor.fragment(at: editor.find(row).location) as? BlockFragment)
+            guard case .table(let rule) = fragment.line.role else { throw CocoaError(.featureUnsupported) }
+            return (view.textContainerOrigin.x + fragment.layoutFragmentFrame.minX + fragment.tableStart, rule.width)
+        }
+        func well(_ first: String, _ last: String) throws -> NSRect {
+            let code = try #require(storage.attribute(.dewlineCode, at: editor.find(first).location, effectiveRange: nil) as? CodeWell)
+            return view.codeWell(code, top: editor.frame(first), bottom: editor.frame(last))
+        }
+        let broad = try table("| cell 1")
+        #expect(broad.width > end - start)
+        #expect(abs((start - broad.left) - (broad.left + broad.width - end)) <= 1, "the table from \(broad.left), \(broad.width) wide, the column \(start)...\(end)")
+        let broadWell = try well("let", "done")
+        #expect(broadWell.width > end - start)
+        #expect(abs((start - broadWell.minX) - (broadWell.maxX - end)) <= 1, "the well \(broadWell), the column \(start)...\(end)")
+        #expect(abs(editor.frame("let").minX - broadWell.minX - CodeFences.padding) <= 1, "the code at \(editor.frame("let").minX) in the well \(broadWell)")
+        #expect(abs(try table("| c |").left - start) <= 0.5)
+        let narrowWell = try well("short", "short")
+        #expect(abs(narrowWell.minX - start) <= 0.5 && abs(narrowWell.maxX - end) <= 0.5, "the well \(narrowWell), the column \(start)...\(end)")
     }
 
     @Test func tabAndShiftTabMoveBetweenCellsPastTheDelimiterRow() {

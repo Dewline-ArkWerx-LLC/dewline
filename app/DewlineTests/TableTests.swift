@@ -848,7 +848,7 @@ struct TableTests {
     /// taller than the body rows, the table no taller than with its head held to any of 2 to 4 lines, every drawn cell
     /// inside the container and the bleed left of the text edge, and with the caret in row 1, column 3 as the window
     /// narrows, every column where the fit without the caret puts it. The drawn "10 s" keeps its number and unit
-    /// together. At 660, the editor's width beside the sidebar in a 900 pt window, the head still holds.
+    /// together. At 660, the editor's width beside the sidebar in a 900 pt window, the head holds to 4 lines.
     @Test func aWideTableFitsAgainWhenTheWindowNarrows() throws {
         let note = Self.backoff + "\nAfter the table.\n"
         let editor = Editor(note, caret: (note as NSString).range(of: "After the table.").location, width: 1440, height: 900)
@@ -860,18 +860,18 @@ struct TableTests {
         let fit = try editor.drawnCells(rows)
         try #require(fit.count == 15, "the wide table draws \(fit.count) cells at 900")
         #expect(fit.contains { $0.value.box.width != wide[$0.key]?.box.width }, "the columns keep their 1440 widths")
-        // The long head holds to 3 lines, and its row is no taller than the table's tallest body row.
-        func headHolds(_ editor: Editor, at width: CGFloat) throws {
+        // The long head holds to `lines` lines, and its row is no taller than the table's tallest body row.
+        func headHolds(_ editor: Editor, at width: CGFloat, lines: CGFloat) throws {
             let line = ThemeStore.shared.bodyLineHeight
             let rows = ["| Endpoint", "| `POST /v1/events`", "| `POST /v1/batch`"].map { editor.find($0).location }
             let fragments = try rows.map { try #require(editor.fragment(at: $0) as? BlockFragment) }
             guard case .table(let head) = fragments[0].line.role, let escalation = head.cells.last else { Issue.record("the wide head does not wrap at \(width)"); return }
             let tall = escalation.text.boundingRect(with: NSSize(width: escalation.width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).height
-            #expect(tall <= 3 * line + 0.5, "the head sets \(tall / line) lines in a \(escalation.width) pt column at \(width)")
+            #expect(tall <= lines * line + 0.5, "the head sets \(tall / line) lines in a \(escalation.width) pt column at \(width)")
             let heights = try fragments.map { try #require($0.textLineFragments.first).typographicBounds.height }
             #expect(heights[0] <= (heights.dropFirst().max() ?? 0) + 0.5, "the head row \(heights[0]) pt, the body rows \(heights.dropFirst()) at \(width)")
         }
-        try headHolds(editor, at: 900)
+        try headHolds(editor, at: 900, lines: 3)
         // The table is no taller than with its head held to 2, 3 or 4 lines, and "Endpoint" stands within 2 lines of the
         // head rule.
         let line = ThemeStore.shared.bodyLineHeight
@@ -911,8 +911,8 @@ struct TableTests {
         }
         let column = try #require(fit[cell]).box
         #expect(abs(try editor.glyphX(at: editor.find(cell).location) - column.minX) <= 0.5)
-        // At 660, the editor's width beside the sidebar in a 900 pt window.
-        try headHolds(Editor(note, caret: (note as NSString).range(of: "After the table.").location, width: 660, height: 900), at: 660)
+        // At 660, the editor's width beside the sidebar in a 900 pt window, where the shortest table takes a 4-line head.
+        try headHolds(Editor(note, caret: (note as NSString).range(of: "After the table.").location, width: 660, height: 900), at: 660, lines: 4)
     }
 
     /// The README's comparison table.

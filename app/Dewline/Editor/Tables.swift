@@ -6,15 +6,16 @@ import AppKit
 /// under the head, and shows its dashes in their columns to a caret on it. Body rows stand half a line apart, a hairline
 /// between them. A column left unaligned whose body cells are all numbers aligns right.
 /// Columns are as wide as their widest cell. A table starts at the text edge and runs right to the container's edge; a
-/// wider one takes what it overflows from the left margin, up to `bleed`. A table wider than that wraps: each column
-/// wants its widest body cell, or its head's least width when that is wider, so a long head wraps in its column; a
-/// column that wants no more than an even share of the room left keeps what it wants, and the rest share what is left in
-/// proportion to what they want, never below their least widths (a cell of 12 characters or fewer, else its longest
-/// word or the longest part of a code span between its blanks, and a head no narrower than sets it in 3 lines). A head
-/// still taller than every body cell then takes width from the columns whose body cells have lines to spare. Its rows
-/// draw their cells wrapped in their columns, a code span breaking only at its blanks, but the caret's row lays out the
-/// caret's cell as text in its column. While the selection is in the table, its columns only widen and its rows never
-/// switch between one line and wrapped.
+/// wider one wraps in that room, or when its least widths do not fit there, in the `bleed` left of the text edge as
+/// well, from the pane margin to the container's edge. Wrapped, each column wants its widest body cell, or its head's
+/// least width when that is wider, so a long head wraps in its column; a column that wants no more than an even share of
+/// the room left keeps what it wants, and the rest share what is left in proportion to what they want, never below their
+/// least widths (a cell of 12 characters or fewer, else its longest word or the longest part of a code span between its
+/// blanks, and a head no narrower than sets it in 2, 3 or 4 lines, whichever makes the table shortest). The tallest head
+/// cell then takes width from another column while that makes the table shorter. Its rows draw their cells wrapped in
+/// their columns, a code span breaking only at its blanks, but the caret's row lays out the caret's cell as text in its
+/// column. A code span that opens a cell keeps its ground in the cell. While the selection is in the table, its columns
+/// only widen and its rows never switch between one line and wrapped.
 @MainActor
 final class Tables {
     enum Alignment {
@@ -39,6 +40,8 @@ final class Tables {
     /// The text column's width, and the room a table may take from the margin left of it.
     var prose = CGFloat.greatestFiniteMagnitude
     var bleed: CGFloat = 0
+    /// The lines a wrapped table's head may take.
+    var heads = 2...4
     /// The delimiter line's font for a body font and line height.
     private var dashes: (body: NSFont, line: CGFloat, font: NSFont)?
 
@@ -153,42 +156,75 @@ final class Tables {
             let cells = lines.dropFirst().compactMap { $0.cells.count > column ? $0.cells[column].content : nil }
             if !cells.isEmpty, cells.allSatisfy({ Self.isNumber(text.substring(with: $0)) }) { aligned[column] = .right }
         }
+        // A code span that opens a cell keeps its ground in the cell: its hidden opening backtick takes the chip's pad, so
+        // its glyphs sit that far in from the cell's start.
+        for line in lines {
+            for cell in line.cells.prefix(count) {
+                guard let opening = line.code.first(where: { $0.range.location == cell.content.location })?.markers.first,
+                    (styled.attribute(.font, at: opening.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 1 < 1
+                else { continue }
+                styled.addAttribute(.kern, value: MarkdownStyler.chipPad, range: NSRange(location: opening.location, length: 1))
+            }
+        }
         let measured = lines.map { line in line.cells.prefix(count).map { styled.attributedSubstring(from: $0.content).size().width } }
         let natural = (0..<count).map { column in (measured.map { $0.count > column ? $0[column] : 0 }.max() ?? 0).rounded(.up) }
         let gap = (body.pointSize * 1.5).rounded()
-        // All the room right of the text edge, then the bleed left of it.
-        let available = width + bleed
-        let room = available - gap * CGFloat(count - 1)
-        // While the selection is in the table its fit holds: one-line columns only widen, wrapped ones keep their widths.
+        let gaps = gap * CGFloat(count - 1)
+        // While the selection is in the table its fit holds: one-line columns only widen, wrapped ones keep their widths
+        // and the room they were fit in.
         let range = NSRange(location: table.head.range.location - offset, length: max(NSMaxRange(headToken.range), NSMaxRange(lines.last!.token)) - (table.head.range.location - offset))
         let inside = Self.touches(range, selection)
         var widths = natural
+        // The room right of the text edge, or with the bleed left of it too.
+        var available = width
         let wraps: Bool
-        if inside, let held = active, held.head == table.head.range.location, held.widths.count == count, held.available == available {
+        if inside, let held = active, held.head == table.head.range.location, held.widths.count == count, [width, width + bleed].contains(held.available) {
             wraps = held.wraps
+            available = held.available
             widths = wraps ? held.widths : zip(natural, held.widths).map { max($0, $1) }
         } else {
-            wraps = available > 0 && natural.reduce(0, +) > room
+            wraps = width + bleed > 0 && natural.reduce(0, +) + gaps > width
             if wraps {
                 let drawn = lines.map { line in
                     line.cells.prefix(count).enumerated().map { Self.cell(styled.attributedSubstring(from: $1.content), aligned[$0]) }
                 }
-                let narrowest = lines.enumerated().map { index, line in
-                    line.cells.prefix(count).enumerated().map { column, cell in
+                let narrowest = lines.map { line in
+                    line.cells.prefix(count).map { cell in
                         let code = line.code.filter { NSIntersectionRange($0.range, cell.content) == $0.range }
-                        let least = Self.least(styled.attributedSubstring(from: cell.content), code: code.map { NSRange(location: $0.range.location - cell.content.location, length: $0.range.length) })
-                        // A head holds to 3 lines.
-                        return index == 0 ? max(least, Self.width(drawn[0][column], lines: 3)) : least
+                        return Self.least(styled.attributedSubstring(from: cell.content), code: code.map { NSRange(location: $0.range.location - cell.content.location, length: $0.range.length) })
                     }
                 }
-                var least = (0..<count).map { column in narrowest.map { $0.count > column ? $0[column] : 0 }.max() ?? 0 }
-                if least.reduce(0, +) > room { least = least.map { min($0, room / CGFloat(count)) } }
-                // A column wants its widest body cell, and its head's least width when that is wider: the head wraps in
-                // its column.
-                let wanted = (0..<count).map { column in
-                    max((measured.dropFirst().map { $0.count > column ? $0[column] : 0 }.max() ?? 0).rounded(.up), narrowest[0].count > column ? narrowest[0][column] : 0)
+                // For each count of lines the head may take, its least widths and each column's.
+                let caps = heads.map { cap in
+                    let head = (0..<count).map { max(narrowest[0][$0], Self.width(drawn[0][$0], lines: cap)) }
+                    return (head: head, least: (0..<count).map { column in narrowest.dropFirst().map { $0.count > column ? $0[column] : 0 }.reduce(head[column], max) })
                 }
-                widths = Self.balance(Self.fit(wanted, least: least, into: room), cells: drawn, least: least)
+                // A table whose least widths do not fit right of the text edge takes the bleed as well.
+                if caps.last!.least.reduce(0, +) + gaps > width { available = width + bleed }
+                let room = available - gaps
+                // The head takes the lines that make the table shortest, the fewer on a tie.
+                var shortest: (widths: [CGFloat], tall: CGFloat, head: CGFloat)?
+                for (index, cap) in caps.enumerated() where index == caps.count - 1 || cap.least.reduce(0, +) <= room {
+                    let least = cap.least.reduce(0, +) > room ? cap.least.map { min($0, room / CGFloat(count)) } : cap.least
+                    // A column wants its widest body cell, and its head's least width when that is wider: the head wraps
+                    // in its column.
+                    let wanted = (0..<count).map { column in
+                        max((measured.dropFirst().map { $0.count > column ? $0[column] : 0 }.max() ?? 0).rounded(.up), cap.head[column])
+                    }
+                    let fitted = Self.balance(Self.fit(wanted, least: least, into: room), cells: drawn, least: least)
+                    let (tall, head) = (Self.height(of: drawn, at: fitted), Self.height(of: [drawn[0]], at: fitted))
+                    if shortest.map({ tall < $0.tall - 0.5 || (tall <= $0.tall + 0.5 && head < $0.head - 0.5) }) ?? true {
+                        shortest = (fitted, tall, head)
+                    }
+                }
+                widths = shortest!.widths
+                // A table in the bleed runs to the container's edge, its columns sharing what the fit leaves by their
+                // widths.
+                let sum = widths.reduce(0, +)
+                if available > width, sum > 0, sum < room {
+                    widths = widths.map { ($0 * room / sum).rounded(.down) }
+                    widths[count - 1] += room - widths.reduce(0, +)
+                }
             }
         }
         if inside {
@@ -200,9 +236,8 @@ final class Tables {
         var starts: [CGFloat] = [0]
         for width in widths.dropLast() { starts.append(starts.last! + width + gap) }
         let total = starts.last! + widths.last!
-        // A table wider than the room right of the text edge takes what it overflows from the left margin, up to the
-        // bleed.
-        let shift = min(max(total - width, 0), bleed).rounded()
+        // A table fit in the bleed starts at the pane margin.
+        let shift = available > width ? bleed : 0
         let lineHeight = store.bodyLineHeight
         let place = { (part: NSRange, cells: [(range: NSRange, content: NSRange)], measured: [CGFloat], aligned: [Alignment], font: NSFont, shown: Bool) in
             Self.place(part, cells: cells, measured: measured, aligned: aligned, starts: starts, widths: widths, gap: gap,
@@ -498,34 +533,35 @@ final class Tables {
         return widths.map { ($0 ?? 0).rounded(.down) }
     }
 
-    /// `widths` with width moved to a head cell, of `cells` as drawn, that is taller than every body cell: a line's
-    /// worth at a time, from the column whose tallest body cell has the most lines to spare under the tallest, while that
-    /// column keeps its `least` width, its body cells no taller than the tallest and its head shorter than the one it
-    /// gives to.
+    /// `widths` with width moved to the tallest head cell of `cells` as drawn, a line's worth at a time, from the column
+    /// that leaves the table shortest, while that column keeps its `least` width and the table gets shorter, though a
+    /// body cell in that column may take a line more.
     private static func balance(_ widths: [CGFloat], cells: [[NSAttributedString]], least: [CGFloat]) -> [CGFloat] {
         guard let head = cells.first, head.count == widths.count else { return widths }
         let line = ThemeStore.shared.bodyLineHeight
-        var widths = widths
-        func tallest(_ column: Int, at width: CGFloat) -> CGFloat {
-            cells.dropFirst().map { $0.count > column ? height($0[column], width) : 0 }.max() ?? 0
-        }
+        var (widths, shortest) = (widths, height(of: cells, at: widths))
         while true {
-            let rows = widths.indices.map { tallest($0, at: widths[$0]) }.max() ?? 0
             let heads = widths.indices.map { height(head[$0], widths[$0]) }
-            guard let tall = heads.indices.max(by: { heads[$0] < heads[$1] }), heads[tall] > rows + 0.5 else { break }
+            guard let tall = heads.indices.max(by: { heads[$0] < heads[$1] }) else { break }
             let lines = Int((heads[tall] / line).rounded())
             guard lines > 1 else { break }
             let need = width(head[tall], lines: lines - 1) - widths[tall]
-            let donors = widths.indices.filter { column in
-                let narrower = widths[column] - need
-                return column != tall && narrower >= least[column] && tallest(column, at: narrower) <= rows + 0.5
-                    && height(head[column], narrower) <= heads[tall] - line + 0.5
+            guard need > 0 else { break }
+            let moves = widths.indices.filter { $0 != tall && widths[$0] - need >= least[$0] }.map { donor in
+                var moved = widths
+                moved[donor] -= need
+                moved[tall] += need
+                return (widths: moved, table: height(of: cells, at: moved))
             }
-            guard need > 0, let donor = donors.min(by: { tallest($0, at: widths[$0]) < tallest($1, at: widths[$1]) }) else { break }
-            widths[donor] -= need
-            widths[tall] += need
+            guard let move = moves.min(by: { $0.table < $1.table }), move.table < shortest - 0.5 else { break }
+            (widths, shortest) = move
         }
         return widths
+    }
+
+    /// The height of a table whose rows' `cells`, as drawn, set at `widths`: the sum of each row's tallest cell.
+    private static func height(of cells: [[NSAttributedString]], at widths: [CGFloat]) -> CGFloat {
+        cells.map { row in zip(row, widths).map { height($0, $1) }.max() ?? 0 }.reduce(0, +)
     }
 
     /// The narrowest whole width at which `text` sets in `lines` lines or fewer.

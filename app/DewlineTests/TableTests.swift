@@ -848,7 +848,7 @@ struct TableTests {
     }
 
     /// Item 1: the wide table at 1440, then at 900 through the column's fit: the long head in 4 lines or fewer and no
-    /// taller than the body rows, row 1 in fewer lines than round 4's 7 and the body than its 12, the body no taller than
+    /// taller than the body rows, the body in fewer lines than round 4's 8, the body no taller than
     /// with its head held to any of 2 to 4 lines and the head no taller on a tie, "Endpoint" hanging from the head's top,
     /// every drawn cell inside the container and the bleed left of the text edge, and with the caret in row 1, column 3 as
     /// the window narrows, every column where the fit without the caret puts it. The drawn "10 s" keeps its number and
@@ -881,7 +881,7 @@ struct TableTests {
         }
         try headHolds(editor, at: 900, lines: 4)
         let counts = try editor.wideTable().lines
-        #expect(counts.count == 3 && counts[1] < 7 && counts.dropFirst().reduce(0, +) < 12, "rows of \(counts) lines at 900")
+        #expect(counts.count == 3 && counts.dropFirst().reduce(0, +) < 8, "rows of \(counts) lines at 900")
         // The body is no taller than with its head held to 2, 3 or 4 lines, and on a tie the head is no taller.
         func heights() throws -> (body: CGFloat, head: CGFloat) {
             let tall = try rows.map { try #require(editor.fragment(at: $0).textLineFragments.first).typographicBounds.height }

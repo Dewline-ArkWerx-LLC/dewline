@@ -190,6 +190,7 @@ final class Tables {
                 let drawn = lines.map { line in
                     line.cells.prefix(count).enumerated().map { Self.cell(styled.attributedSubstring(from: $1.content), aligned[$0]) }
                 }
+                let measures = Measures(drawn, count: count, line: store.bodyLineHeight)
                 let narrowest = lines.map { line in
                     line.cells.prefix(count).map { cell in
                         let code = line.code.filter { NSIntersectionRange($0.range, cell.content) == $0.range }
@@ -198,7 +199,7 @@ final class Tables {
                 }
                 // For each count of lines the head may take, its least widths and each column's.
                 let caps = heads.map { cap in
-                    let head = (0..<count).map { max(narrowest[0][$0], Self.width(drawn[0][$0], lines: cap)) }
+                    let head = (0..<count).map { max(narrowest[0][$0], measures.width(0, $0, lines: cap)) }
                     return (head: head, least: (0..<count).map { column in narrowest.dropFirst().map { $0.count > column ? $0[column] : 0 }.reduce(head[column], max) })
                 }
                 // A table whose least widths do not fit right of the text edge takes the bleed as well.
@@ -215,8 +216,8 @@ final class Tables {
                     }
                     let start = Self.fit(wanted, least: least, into: room)
                     // A column the fit gives all it wants keeps it.
-                    let fitted = Self.balance(start, cells: drawn, least: (0..<count).map { start[$0] >= wanted[$0] ? start[$0] : least[$0] })
-                    let rank = Self.rank(fitted, cells: drawn)
+                    let fitted = Self.balance(start, cells: measures, least: (0..<count).map { start[$0] >= wanted[$0] ? start[$0] : least[$0] })
+                    let rank = measures.rank(fitted)
                     if shortest.map({ Self.shorter(rank, than: $0.rank) }) ?? true { shortest = (fitted, rank) }
                 }
                 widths = shortest!.widths
@@ -534,39 +535,81 @@ final class Tables {
     /// How tall a fit sets a table's body rows and its head.
     private typealias Rank = (body: CGFloat, head: CGFloat)
 
-    /// The rank of `cells`, as drawn, at `widths`.
-    private static func rank(_ widths: [CGFloat], cells: [[NSAttributedString]]) -> Rank {
-        (height(of: Array(cells.dropFirst()), at: widths), height(of: Array(cells.prefix(1)), at: widths))
-    }
-
     /// Whether `rank` has the shorter body, or as tall a body and the shorter head.
     private static func shorter(_ rank: Rank, than other: Rank) -> Bool {
         rank.body < other.body - 0.5 || (rank.body <= other.body + 0.5 && rank.head < other.head - 0.5)
     }
 
-    /// `widths` with a row of `cells`, as drawn, set a line shorter at a time, tallest first, while that ranks the fit
-    /// shorter: the columns whose cell sets the row's height take what they need for a line less, first from the width
-    /// the other columns hold past what keeps each of their cells' lines, then the rest from one column, which may take a
-    /// line, never below its `least` width.
-    private static func balance(_ widths: [CGFloat], cells: [[NSAttributedString]], least: [CGFloat]) -> [CGFloat] {
+    /// A wrapped table's cells as drawn, a row short of cells taking empty ones, each measured once at a width and for a
+    /// count of lines.
+    private final class Measures {
+        let cells: [[NSAttributedString]]
+        private let line: CGFloat
+        private var heights: [[[CGFloat: CGFloat]]]
+        private var widths: [[[Int: CGFloat]]]
+
+        init(_ cells: [[NSAttributedString]], count: Int, line: CGFloat) {
+            self.cells = cells.map { $0 + Array(repeating: NSAttributedString(), count: max(count - $0.count, 0)) }
+            self.line = line
+            heights = self.cells.map { $0.map { _ in [:] } }
+            widths = self.cells.map { $0.map { _ in [:] } }
+        }
+
+        /// The height the cell at `row` and `column` draws at `width`.
+        func height(_ row: Int, _ column: Int, _ width: CGFloat) -> CGFloat {
+            if let height = heights[row][column][width] { return height }
+            let height = cells[row][column].boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).height
+            heights[row][column][width] = height
+            return height
+        }
+
+        /// The narrowest whole width at which the cell at `row` and `column` sets in `lines` lines or fewer.
+        func width(_ row: Int, _ column: Int, lines: Int) -> CGFloat {
+            if let width = widths[row][column][lines] { return width }
+            let tallest = CGFloat(lines) * line + 0.5
+            let natural = cells[row][column].size().width.rounded(.up)
+            var (low, high) = ((natural / CGFloat(lines)).rounded(.down), natural)
+            while high - low > 1 {
+                let middle = ((low + high) / 2).rounded(.down)
+                if height(row, column, middle) <= tallest { high = middle } else { low = middle }
+            }
+            widths[row][column][lines] = high
+            return high
+        }
+
+        /// How tall `widths` set the body rows, each as tall as its tallest cell, and the head.
+        func rank(_ widths: [CGFloat]) -> Rank {
+            let rows = cells.indices.map { row in widths.indices.map { height(row, $0, widths[$0]) }.max() ?? 0 }
+            return (rows.dropFirst().reduce(0, +), rows.first ?? 0)
+        }
+    }
+
+    /// `widths` with a row of `cells` set a line shorter at a time, tallest first, while that ranks the fit shorter: the
+    /// columns whose cell sets the row's height take what they need for a line less, first from the width the other
+    /// columns hold past what keeps each of their cells' lines, then the rest from one column, which may take a line, never
+    /// below its `least` width.
+    private static func balance(_ widths: [CGFloat], cells: Measures, least: [CGFloat]) -> [CGFloat] {
         let line = ThemeStore.shared.bodyLineHeight
-        // A row short of cells has empty ones.
-        let cells = cells.map { $0 + Array(repeating: NSAttributedString(), count: max(widths.count - $0.count, 0)) }
-        var (widths, now) = (widths, rank(widths, cells: cells))
+        var (widths, now) = (widths, cells.rank(widths))
         shorten: while true {
-            let heights = cells.map { row in zip(row, widths).map { height($0, $1) } }
+            let heights = cells.cells.indices.map { row in widths.indices.map { cells.height(row, $0, widths[$0]) } }
             let lines = heights.map { row in row.map { Int(($0 / line).rounded()) } }
             let spare = widths.indices.map { column in
-                widths[column] - cells.indices.map { width(cells[$0][column], lines: max(lines[$0][column], 1)) }.reduce(least[column], max)
+                widths[column] - heights.indices.map { cells.width($0, column, lines: max(lines[$0][column], 1)) }.reduce(least[column], max)
             }
             let tallest = heights.map { $0.max() ?? 0 }
-            for row in cells.indices.sorted(by: { (tallest[$0], $1) > (tallest[$1], $0) }) {
+            // A candidate measures only the columns it changes.
+            func rank(_ moved: [CGFloat]) -> Rank {
+                let rows = heights.indices.map { row in moved.indices.map { moved[$0] == widths[$0] ? heights[row][$0] : cells.height(row, $0, moved[$0]) }.max() ?? 0 }
+                return (rows.dropFirst().reduce(0, +), rows.first ?? 0)
+            }
+            for row in heights.indices.sorted(by: { (tallest[$0], $1) > (tallest[$1], $0) }) {
                 let count = lines[row].max() ?? 0
                 guard count > 1 else { continue }
                 let receivers = widths.indices.filter { heights[row][$0] >= tallest[row] - 0.5 }
                 var (moved, need) = (widths, CGFloat(0))
                 for column in receivers {
-                    let more = width(cells[row][column], lines: count - 1) - widths[column]
+                    let more = cells.width(row, column, lines: count - 1) - widths[column]
                     moved[column] += more
                     need += more
                 }
@@ -581,34 +624,12 @@ final class Tables {
                     single[donor] -= need
                     return single[donor] >= least[donor] ? single : nil
                 }
-                guard let best = candidates.map({ ($0, rank($0, cells: cells)) }).min(by: { shorter($0.1, than: $1.1) }), shorter(best.1, than: now) else { continue }
+                guard let best = candidates.map({ ($0, rank($0)) }).min(by: { shorter($0.1, than: $1.1) }), shorter(best.1, than: now) else { continue }
                 (widths, now) = best
                 continue shorten
             }
             return widths
         }
-    }
-
-    /// The height of a table whose rows' `cells`, as drawn, set at `widths`: the sum of each row's tallest cell.
-    private static func height(of cells: [[NSAttributedString]], at widths: [CGFloat]) -> CGFloat {
-        cells.map { row in zip(row, widths).map { height($0, $1) }.max() ?? 0 }.reduce(0, +)
-    }
-
-    /// The narrowest whole width at which `text` sets in `lines` lines or fewer.
-    private static func width(_ text: NSAttributedString, lines: Int) -> CGFloat {
-        let tallest = CGFloat(lines) * ThemeStore.shared.bodyLineHeight + 0.5
-        let natural = text.size().width.rounded(.up)
-        var (low, high) = ((natural / CGFloat(lines)).rounded(.down), natural)
-        while high - low > 1 {
-            let middle = ((low + high) / 2).rounded(.down)
-            if height(text, middle) <= tallest { high = middle } else { low = middle }
-        }
-        return high
-    }
-
-    /// The height `text` draws at `width`.
-    private static func height(_ text: NSAttributedString, _ width: CGFloat) -> CGFloat {
-        text.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin).height
     }
 
     /// The narrowest a cell draws: all of it when it has 12 characters or fewer, else its longest word or the longest part

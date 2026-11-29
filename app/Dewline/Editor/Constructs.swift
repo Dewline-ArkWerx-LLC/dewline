@@ -40,7 +40,7 @@ enum Constructs {
     }
 
     /// Tags are dim tokens whose `#` stays, and a footnote definition's label is dim. A callout's lines carry its type
-    /// for the view to draw, its title line leaves room for the icon, and the title is bold; its text keeps the well's
+    /// for the view to draw, its title line leaves room for the icon, and the title is semibold; its text keeps the well's
     /// padding from the well's right edge, and the well's padding below its last line. `lines` is the block in the
     /// coordinates of `styled`.
     static func style(_ block: BlockMap.Block, lines: NSRange, in styled: NSMutableAttributedString, source: Bool) {
@@ -61,8 +61,10 @@ enum Constructs {
         var (start, end, contentsEnd) = (0, 0, 0)
         text.getLineStart(&start, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: marker.range.location, length: 0))
         let title = NSRange(location: NSMaxRange(marker.range), length: max(contentsEnd - NSMaxRange(marker.range), 0))
+        let body = store.bodyFont
         styled.enumerateAttribute(.font, in: title) { value, run, _ in
-            styled.addAttribute(.font, value: store.font(value as! NSFont, adding: .bold), range: run)
+            let font = value as! NSFont
+            styled.addAttribute(.font, value: font == body ? store.heading(4).font : store.font(font, adding: .bold), range: run)
         }
         let quote = store.quoteParagraphStyle
         let style = titleStyles[quote] ?? {

@@ -79,8 +79,12 @@ final class MarkdownStyler: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     private static let hiddenMarker = NSDictionary(
         objects: [hiddenFont, NSColor.clear], forKeys: [NSAttributedString.Key.font.rawValue as NSString, NSAttributedString.Key.foregroundColor.rawValue as NSString]
     )
-    /// A code span's hidden backtick's attributes by body size: a hidden marker's, kerned to keep the chip's room.
-    private static var hiddenBackticks: [CGFloat: NSDictionary] = [:]
+    /// A code span's hidden backtick's attributes by body size and kern: a hidden marker's, kerned to keep the chip's
+    /// room.
+    private static var hiddenBackticks: [CGFloat: [CGFloat: NSDictionary]] = [:]
+    /// The punctuation a code span's opening backtick sits inside, and its closing one before, kerned 1 pt from it.
+    private static let openers: Set<unichar> = [0x28, 0x5B, 0x7B, 0x22, 0x27, 0x201C, 0x2018]
+    private static let closers: Set<unichar> = [0x2C, 0x2E, 0x3B, 0x3A, 0x21, 0x3F, 0x29, 0x5D, 0x7D, 0x22, 0x27, 0x201D, 0x2019, 0x2026]
     /// The room a code span's chip leaves past its glyphs on each side: 0.2 em.
     static var chipPad: CGFloat {
         (0.2 * ThemeStore.shared.bodySize).rounded()
@@ -212,11 +216,18 @@ final class MarkdownStyler: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
         if folds.contains(where: inside) { setFolds(folds.filter { !inside($0) }) }
     }
 
-    /// Spelling and grammar marks skip code, math (inline too), front matter, HTML, addresses, wikilink targets and
-    /// hyphenated words.
+    /// Spelling and grammar marks skip code, math (inline too), front matter, HTML, addresses, wikilink targets,
+    /// hyphenated words and hidden source, such as a wrapped table's rows.
     func textView(_ textView: NSTextView, shouldSetSpellingState value: Int, range affectedCharRange: NSRange) -> Int {
         guard value != 0 else { return value }
-        let text = textView.textStorage!.mutableString
+        let storage = textView.textStorage!
+        let text = storage.mutableString
+        var hidden = false
+        storage.enumerateAttributes(in: affectedCharRange) { attributes, _, stop in
+            hidden = (attributes[.font] as? NSFont)?.pointSize ?? 1 < 1 || attributes[.dewlineSkip] != nil
+            stop.pointee = ObjCBool(hidden)
+        }
+        if hidden { return 0 }
         let start = max(affectedCharRange.location - 1, 0)
         let around = NSRange(location: start, length: min(NSMaxRange(affectedCharRange) + 1, text.length) - start)
         if text.substring(with: around).contains("-") { return 0 }
@@ -486,6 +497,19 @@ extension MarkdownStyler {
         for block in found {
             let offset = block.range.location - paragraphs.location
             let lines = NSRange(location: offset, length: block.range.length)
+            /// Hangs the run from the start of the block's first line to `content` in the margin by its width, in `font`
+            /// when one is given, so the text starts at the column's edge.
+            func hangRun(to content: Int, in font: NSFont?) {
+                let first = styled.mutableString.paragraphRange(for: NSRange(location: lines.location, length: 0))
+                let run = NSRange(location: first.location, length: content - first.location)
+                guard run.length > 0, content <= NSMaxRange(first) else { return }
+                if let font { styled.addAttribute(.font, value: font, range: run) }
+                let markers = styled.attributedSubstring(from: run)
+                let hang = widths[markers] ?? markers.size().width
+                widths[markers] = hang
+                let style = styled.attribute(.paragraphStyle, at: first.location, effectiveRange: nil) as? NSParagraphStyle ?? .default
+                styled.addAttributes([.dewlineHang: hang, .paragraphStyle: hung(style, hang)], range: first)
+            }
             switch block.kind {
             case .heading where source:
                 Self.add(.bold, in: lines, of: styled)
@@ -500,14 +524,10 @@ extension MarkdownStyler {
                 guard let span = block.spans.first(where: { if case .heading = $0.kind { true } else { false } })?.shifted(by: offset) else { break }
                 for marker in span.markers { styled.addAttribute(.font, value: heading.markerFont, range: marker) }
                 if heading.kern != 0 { styled.addAttribute(.kern, value: heading.kern, range: span.content) }
-                let first = styled.mutableString.paragraphRange(for: NSRange(location: lines.location, length: 0))
-                let run = NSRange(location: first.location, length: span.content.location - first.location)
-                guard run.length > 0, span.content.location <= NSMaxRange(first) else { break }
-                styled.addAttribute(.font, value: heading.markerFont, range: run)
-                let markers = styled.attributedSubstring(from: run)
-                let hang = widths[markers] ?? markers.size().width
-                widths[markers] = hang
-                styled.addAttributes([.dewlineHang: hang, .paragraphStyle: hung(style, hang)], range: first)
+                hangRun(to: span.content.location, in: heading.markerFont)
+            case .footnoteDefinition where !source:
+                // Its `[^label]: ` hangs in the margin as a heading's markers do, so its text starts at the column's edge.
+                if let span = block.spans.first(where: { $0.kind == .footnoteDefinition }) { hangRun(to: span.content.location + offset, in: nil) }
             case .thematicBreak where !source:
                 // Its characters keep their room, clear under the rule the view draws, and show instead of it to a caret
                 // on their line.
@@ -518,7 +538,9 @@ extension MarkdownStyler {
                     styled.addAttributes([.foregroundColor: NSColor.clear, .dewlineRule: true], range: lines)
                 }
             case .quote where !source, .callout where !source:
-                styled.addAttributes([.paragraphStyle: store.quoteParagraphStyle, .foregroundColor: store.color(.heading), .dewlineQuote: true], range: lines)
+                // Roman, a quote's text in ink2 beside its rule and a callout's in ink in its well.
+                styled.addAttributes([.paragraphStyle: store.quoteParagraphStyle, .dewlineQuote: true], range: lines)
+                if block.kind == .quote { styled.addAttribute(.foregroundColor, value: store.color(.ink2), range: lines) }
                 // A line holding only its markers is the quote's blank line.
                 var at = lines.location
                 while at < NSMaxRange(lines) {
@@ -530,11 +552,9 @@ extension MarkdownStyler {
                 break
             }
             Constructs.style(block, lines: lines, in: styled, source: source)
-            let spans = Self.styled(block).map { $0.shifted(by: offset) }
+            let spans = Self.styled(block, at: offset, in: styled.mutableString)
             for span in spans {
                 switch span.kind {
-                case .quote where !source:
-                    Self.add(.italic, in: span.content, of: styled)
                 case .strong:
                     Self.add(.bold, in: span.content, of: styled)
                 case .emphasis:
@@ -563,7 +583,7 @@ extension MarkdownStyler {
                 }
                 let reveal = Self.touches(span, revealing) || Self.hides(span, changed)
                 if reveal { revealed.insert(span.shifted(by: paragraphs.location)) }
-                mark(span, revealed: reveal || source, in: styled)
+                mark(span, revealed: reveal || source, in: styled, at: paragraphs.location)
             }
             for hit in Links.imports(in: styled.mutableString, range: lines, at: paragraphs.location, of: block) where !source {
                 styled.addAttributes(Links.style, range: hit.range)
@@ -736,6 +756,8 @@ extension MarkdownStyler {
         case (.heading(let level), _): wanted = store.heading(level).spaceAbove
         case (.tableHead, .heading?): wanted = line / 2
         case (.tableHead, _), (_, .tableHead?), (_, .tableRow?): wanted = line
+        // A quote, callout or code block right under one of them stands a line off it, so the two frames read apart.
+        case (_, let before?) where [.quote, .callout, .code].contains(kind) && [.quote, .callout, .code].contains(before): wanted = line
         default: wanted = line / 2
         }
         // A callout's first line sits the well's room below the well's top, which keeps the gap above it.
@@ -811,7 +833,8 @@ extension MarkdownStyler {
         return merged
     }
 
-    private func mark(_ span: SyntaxSpan, revealed: Bool, in storage: NSMutableAttributedString) {
+    /// Shows or hides `span`'s markers in `storage`, which starts `base` into the note.
+    private func mark(_ span: SyntaxSpan, revealed: Bool, in storage: NSMutableAttributedString, at base: Int) {
         for marker in span.markers {
             if span.kind == .item {
                 // A bullet keeps its room, so the text stays put when it shows, and the view draws a dot over it. A
@@ -821,6 +844,15 @@ extension MarkdownStyler {
             } else if case .heading = span.kind, !showsSource {
                 // A heading's markers keep their room, in the margin, so the reveal writes their color alone.
                 storage.addAttribute(.foregroundColor, value: revealed ? ThemeStore.shared.color(.ink3) : NSColor.clear, range: marker)
+            } else if span.kind == .footnoteDefinition {
+                // A footnote definition's run keeps its room in the margin and its label stays dim; its `[^`, `]:` and
+                // blank show by their color alone.
+                guard !showsSource else { continue }
+                let close = (storage.mutableString.substring(with: marker) as NSString).range(of: "]:").location
+                let color = revealed ? ThemeStore.shared.color(.ink3) : NSColor.clear
+                for part in [NSRange(location: marker.location, length: 2), NSRange(location: marker.location + close, length: marker.length - close)] {
+                    storage.addAttribute(.foregroundColor, value: color, range: part)
+                }
             } else if revealed {
                 let font = storage.attribute(.dewlineMarkerFont, at: marker.location, effectiveRange: nil)!
                 let quiet = span.kind == .quote
@@ -828,21 +860,46 @@ extension MarkdownStyler {
                 if span.kind == .inlineCode { storage.removeAttribute(.kern, range: marker) }
             } else {
                 // A code span's hidden backticks keep the room its chip takes past the code.
-                let hidden = span.kind == .inlineCode ? Self.hiddenBacktick : Self.hiddenMarker
+                let hidden = span.kind == .inlineCode ? Self.hiddenBacktick(chipKern(marker, of: span, in: storage.mutableString, at: base)) : Self.hiddenMarker
                 CFAttributedStringSetAttributes(storage, CFRange(location: marker.location, length: marker.length), hidden, false)
             }
         }
         if span.kind == .quote, !showsSource { hang(span.markers, in: storage) }
     }
 
-    /// A hidden marker's attributes with a kern of `chipPad`, for the body size.
-    private static var hiddenBacktick: NSDictionary {
+    /// A hidden marker's attributes with a kern of `kern`, for the body size.
+    private static func hiddenBacktick(_ kern: CGFloat) -> NSDictionary {
         let size = ThemeStore.shared.bodySize
-        if let hidden = hiddenBackticks[size] { return hidden }
+        if let hidden = hiddenBackticks[size]?[kern] { return hidden }
         let hidden = hiddenMarker.mutableCopy() as! NSMutableDictionary
-        hidden[NSAttributedString.Key.kern.rawValue as NSString] = chipPad
-        hiddenBackticks[size] = hidden
+        hidden[NSAttributedString.Key.kern.rawValue as NSString] = kern
+        hiddenBackticks[size, default: [:]][kern] = hidden
         return hidden
+    }
+
+    /// The room code span `span`'s hidden backtick `marker` keeps for its chip, in `text`, which starts `base` into the
+    /// note: none where the code opens a paragraph's, an item's or a table cell's text, so its glyphs start on that edge;
+    /// 1 pt inside an opening bracket or quote and before closing punctuation; else the chip's pad.
+    private func chipKern(_ marker: NSRange, of span: SyntaxSpan, in text: NSString, at base: Int) -> CGFloat {
+        guard marker.location == span.range.location else {
+            let after = NSMaxRange(marker)
+            return after < text.length && Self.closers.contains(text.character(at: after)) ? 1 : Self.chipPad
+        }
+        let at = marker.location
+        guard at > 0, ![0x0A, 0x0D].contains(text.character(at: at - 1)) else { return 0 }
+        let starts = map.blocks(in: NSRange(location: base + at, length: 0)).contains { block in
+            block.spans.contains { token in
+                switch token.kind {
+                case .item, .tableCell: return block.range.location + token.content.location == base + at
+                // A task's label starts past its box and the blanks after it.
+                case .taskBox:
+                    let end = block.range.location + NSMaxRange(token.range) - base
+                    return end < at && (end..<at).allSatisfy { [0x20, 0x09].contains(text.character(at: $0)) }
+                default: return false
+                }
+            }
+        }
+        return starts ? 0 : Self.openers.contains(text.character(at: at - 1)) ? 1 : Self.chipPad
     }
 
     /// Sets each quote line's `> ` in the quote's indent, so its text stays put while they show. A callout's title line
@@ -883,13 +940,13 @@ extension MarkdownStyler {
         for range in selection {
             // Unstyled text takes the selection's reveal state when it is styled.
             for block in map.blocks(touching: range) where !unstyled.intersects(integersIn: Range(block.range)!) {
-                now.formUnion(Self.styled(block).map { $0.shifted(by: block.range.location) }.filter { Self.touches($0, selection) })
+                now.formUnion(Self.styled(block, at: block.range.location, in: storage.mutableString).filter { Self.touches($0, selection) })
             }
         }
         // A marked change wholly inside hidden markers, such as a link's new target, shows them, or its mark sits on nothing.
         for change in textView.marks.painted.values {
             for block in map.blocks(touching: change) where !unstyled.intersects(integersIn: Range(block.range)!) {
-                now.formUnion(Self.styled(block).map { $0.shifted(by: block.range.location) }.filter { Self.hides($0, [change]) })
+                now.formUnion(Self.styled(block, at: block.range.location, in: storage.mutableString).filter { Self.hides($0, [change]) })
             }
         }
         let hide = revealed.subtracting(now)
@@ -901,8 +958,8 @@ extension MarkdownStyler {
         guard !hide.isEmpty || !show.isEmpty || !changedBlocks.isEmpty else { return }
         storage.beginEditing()
         // In document order, the storage's attribute writes stay linear in the span count.
-        for span in hide.sorted(by: { $0.range.location < $1.range.location }) { mark(span, revealed: false, in: storage) }
-        for span in show.sorted(by: { $0.range.location < $1.range.location }) { mark(span, revealed: true, in: storage) }
+        for span in hide.sorted(by: { $0.range.location < $1.range.location }) { mark(span, revealed: false, in: storage, at: 0) }
+        for span in show.sorted(by: { $0.range.location < $1.range.location }) { mark(span, revealed: true, in: storage, at: 0) }
         for range in changedBlocks { restyle(range, in: storage, selection: selection) }
         storage.endEditing()
         // Code wells and inline math draw behind the text, so a block that changes shape repaints them; a heading's
@@ -987,28 +1044,37 @@ extension MarkdownStyler {
         schedule()
     }
 
-    /// A heading's and a quote's spans and the inline ones that style, outside rendered blocks: the spans whose markers
-    /// hide. A callout's `[!type]` hides whole.
-    private static func styled(_ block: BlockMap.Block) -> [SyntaxSpan] {
+    /// A heading's, a quote's and a footnote definition's spans and the inline ones that style, outside rendered blocks:
+    /// the spans whose markers hide, at the block's `offset` in `text`. A callout's `[!type]` hides whole, and a
+    /// footnote definition's label shows with the caret on its first line.
+    private static func styled(_ block: BlockMap.Block, at offset: Int, in text: NSString) -> [SyntaxSpan] {
         block.spans.filter { span in
             let styles = switch span.kind {
             case .heading: if case .heading = block.kind { true } else { false }
             case .quote, .callout: block.kind == .quote || block.kind == .callout
+            case .footnoteDefinition: block.kind == .footnoteDefinition
             case .emphasis, .strong, .strikethrough, .inlineCode, .link, .item: true
             case .highlight, .comment, .footnoteReference, .wikiLink, .embed: true
             default: false
             }
             return styles && !block.rendered.contains { NSIntersectionRange($0.range, span.range).length > 0 }
-        }.map { span in
+        }.map { span -> SyntaxSpan in
+            let span = span.shifted(by: offset)
             switch span.kind {
-            case .callout: SyntaxSpan(kind: .callout, range: span.range, content: NSRange(location: NSMaxRange(span.range), length: 0))
+            case .callout: return SyntaxSpan(kind: .callout, range: span.range, content: NSRange(location: NSMaxRange(span.range), length: 0))
             // An item's marker shows with the caret beside it, not anywhere in the item.
             case .item:
-                SyntaxSpan(
+                return SyntaxSpan(
                     kind: .item, range: NSRange(location: span.range.location, length: span.content.location - span.range.location),
                     content: NSRange(location: span.content.location, length: 0)
                 )
-            default: span
+            case .footnoteDefinition:
+                let end = max(NSMaxRange(line(span.range, in: text)), span.content.location)
+                return SyntaxSpan(
+                    kind: .footnoteDefinition, range: NSRange(location: span.range.location, length: end - span.range.location),
+                    content: NSRange(location: span.content.location, length: end - span.content.location)
+                )
+            default: return span
             }
         }
     }

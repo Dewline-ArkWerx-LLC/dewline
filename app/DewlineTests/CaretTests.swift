@@ -439,9 +439,9 @@ extension CaretTests {
 }
 
 extension CaretTests {
-    /// The fixture's wide table at 900, whose caret's cell wraps in its column: a caret placed at a wrap in that cell
-    /// (before "status" in the 5xx cell at round 4's widths), from outside the table or from the cell's start, draws at
-    /// the start of the line the wrap starts, not at the end of the line above it.
+    /// The fixture's wide table at 900, whose caret's cell wraps in its column: a caret placed at each wrap of the 5xx
+    /// cell, from outside the table or from the cell's start, draws at the start of the line the wrap starts, not at the
+    /// end of the line above it.
     @Test func aCaretAtAWrapInTheCaretsCellDrawsOnTheNextLine() throws {
         let note = """
             The table below is wider than the text column on purpose.
@@ -463,18 +463,16 @@ extension CaretTests {
         func frame(_ at: Int) -> NSRect {
             view.convert(caret.window.convertFromScreen(view.firstRect(forCharacterRange: NSRange(location: at, length: 1), actualRange: nil)), from: nil)
         }
+        let layout = try #require(view.textLayoutManager)
+        let content = try #require(layout.textContentManager)
         func place(_ at: Int) -> NSRect? {
             view.setSelectedRange(NSRange(location: at, length: 0))
-            for _ in 0..<5 {
-                caret.window.displayIfNeeded()
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-            }
+            layout.textViewportLayoutController.layoutViewport()
+            caret.window.displayIfNeeded()
             return caret.systemCaret
         }
         // The cell's lines with the caret in it.
         _ = place(cell.location)
-        let layout = try #require(view.textLayoutManager)
-        let content = try #require(layout.textContentManager)
         let start = try #require(content.location(content.documentRange.location, offsetBy: cell.location))
         layout.ensureLayout(for: NSTextRange(location: start))
         let row = try #require(layout.textLayoutFragment(for: start))

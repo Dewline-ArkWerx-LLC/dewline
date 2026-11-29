@@ -215,7 +215,7 @@ final class BulletFragment: NSTextLayoutFragment {
             ring.lineWidth = stroke
             ring.stroke()
         default:
-            NSBezierPath(rect: square(0.28 * em)).fill()
+            NSBezierPath(rect: square(0.24 * em)).fill()
         }
         NSGraphicsContext.restoreGraphicsState()
     }

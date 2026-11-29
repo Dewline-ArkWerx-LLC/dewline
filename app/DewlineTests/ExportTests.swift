@@ -67,8 +67,8 @@ struct ExportTests {
         #expect(css[media.upperBound...].contains("--paper: \(hex(dark))"))
     }
 
-    /// E1: the page's stylesheet spaces headings, list items and table rows in the editor's lines at the current Text
-    /// size and Line height, and rules tables as the editor does.
+    /// E1: the page's stylesheet spaces headings, list items, tables and table rows in the editor's lines at the current
+    /// Text size and Line height, and rules tables as the editor does.
     @Test func stylesheetFollowsTheEditorsRhythm() async throws {
         let folder = try folder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -92,6 +92,8 @@ struct ExportTests {
             let margin = try #require(try rule("h2").firstMatch(of: /margin: ([\d.]+)px/)?.1)
             #expect(Double(margin) == 1.75 * line, "h2 at \(points)/\(height)")
             #expect(try rule("li + li").contains("margin-top: calc(var(--L) / 6)"))
+            #expect(try rule("table").contains("margin: calc(var(--L) / 2) 0 var(--L);"))
+            #expect(try rule("table + table").contains("margin-top: var(--L);"))
         }
     }
 

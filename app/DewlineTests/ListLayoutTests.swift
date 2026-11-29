@@ -297,7 +297,7 @@ struct ListLayoutTests {
         }
     }
 
-    /// L4: a bullet draws a disc at depth 1, a ring at 2 and a square from 3, 0.3 em, 0.3 em and 0.28 em across,
+    /// L4: a bullet draws a disc at depth 1, a ring at 2 and a square from 3, 0.3 em, 0.3 em and 0.24 em across,
     /// centered 0.75 em left of its item's text on the middle of its x-height, over its `-`.
     @Test func bulletsTakeTheirDepthsShape() throws {
         let store = ThemeStore.shared
@@ -313,13 +313,33 @@ struct ListLayoutTests {
             let ink = try editor.ink(at: marker, leftOf: textX - 1)
             let baseline = try #require(editor.view.baseline(at: marker))
             #expect(abs(ink.center.x - (textX - 12)) <= 0.5 && abs(ink.center.y - (baseline - font.xHeight / 2)) <= 0.5, "\(word): centered at \(ink.center)")
-            let across = depth < 3 ? 0.3 * 16 : 0.28 * 16
+            let across = depth < 3 ? 0.3 * 16 : 0.24 * 16
             #expect(abs(ink.box.width - across) <= 0.5 && abs(ink.box.height - across) <= 0.5, "\(word): \(ink.box.size) across")
             // A disc covers about pi/4 of its box, a ring with its 1 pt stroke about half, a square all of it.
             let shape = ink.fill < 0.65 ? "ring" : ink.fill < 0.92 ? "disc" : "square"
             #expect(shape == (depth == 1 ? "disc" : depth == 2 ? "ring" : "square"), "\(word): covers \(ink.fill) of its box")
             let dash = editor.rect(NSRange(location: marker, length: 1))
             #expect(ink.box.minX < dash.maxX && ink.box.maxX > dash.minX, "\(word): the shape \(ink.box) over the marker \(dash)")
+        }
+    }
+
+    /// Code that opens a paragraph's, an item's or a task label's text keeps its chip inside that text's edge: the chip
+    /// starts on the edge and the code `chipPad` right of it. In mid-line the chip starts where the word space before it
+    /// ends, `chipPad` left of the code, as before.
+    @Test func codeThatOpensItsTextKeepsItsChipOnTheEdge() throws {
+        let (step, pad) = (ThemeStore.shared.listStep, MarkdownStyler.chipPad)
+        let text = "`deliveries` opens a paragraph.\n\n- `deliveries` table\n  - `id` field\n- [ ] `cargo test` passes\n\nA mid-line `code` span.\n"
+        let editor = try Lists(text)
+        defer { editor.close() }
+        let chips = editor.view.codeChips(in: NSRange(location: 0, length: text.utf16.count)).filter { !$0.button }.map { $0.rect }
+        let spans: [(code: String, edge: CGFloat?)] = [("deliveries` opens", 0), ("deliveries` table", step), ("id`", 2 * step), ("cargo", step), ("code`", nil)]
+        try #require(chips.count == spans.count, "\(chips)")
+        for (chip, span) in zip(chips, spans) {
+            let code = editor.at(span.code)
+            let (glyph, left) = try (editor.x(code), chip.minX - editor.edge)
+            // In mid-line the hidden backtick sets where the word space before it ends.
+            let edge = try span.edge ?? editor.x(code - 1)
+            #expect(abs(left - edge) <= 0.5 && abs(glyph - edge - pad) <= 0.5, "\(span.code): the chip at \(left), the code at \(glyph), the edge at \(edge)")
         }
     }
 

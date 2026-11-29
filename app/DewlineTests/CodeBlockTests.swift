@@ -233,42 +233,59 @@ struct CodeBlockTests {
         #expect(editor.renderedColor(at: pub.location) == dim, "with the caret above again, pub renders in \(String(describing: editor.renderedColor(at: pub.location)))")
     }
 
-    /// Item 6: a code well wider than the column starts at the text edge and grows right, its code `CodeFences.padding`
-    /// inside it; one wider than the room right of the column ends at the container's right edge and takes the rest
-    /// from the left margin, at most `bleed`, its lines wrapping inside the padding; a narrow well is the column's width.
+    /// Item 6, round 5: a code well starts at the text edge, its code `CodeFences.padding` inside it, and is as wide as
+    /// the column, or as the room right of the text edge when its widest line is wider than the column; code wider than
+    /// that room wraps inside the well. The fixture's Rust block does so at 900 and at 1440.
     @Test func wideWellsStartAtTheTextEdge() throws {
         let broad = String(repeating: "let x = 1; ", count: 7) + "done"
         let wider = String(repeating: "let z = 3; ", count: 10) + "stop"
         let long = String(repeating: "let y = 2; ", count: 40) + "end"
-        let note = "Intro\n\n```\n\(broad)\n```\n\n```\n\(wider)\n```\n\n```\nshort\n```\n\n```\n\(long)\n```\n\nAfter\n"
+        let rust = "pub fn next_attempt(attempt: u32, now: Instant) -> Instant {\n    let wait = Duration::from_secs(2u64.saturating_pow(attempt + 1).min(3600));\n    now + wait\n}"
+        let note = "Intro\n\n```\n\(broad)\n```\n\n```\n\(wider)\n```\n\n```\nshort\n```\n\n```\n\(long)\n```\n\n```rust\n\(rust)\n```\n\nAfter\n"
         let editor = Editor(note, caret: 0, width: 1200)
         defer { editor.close() }
         let view = editor.view
         let container = try #require(view.textContainer as? MeasureContainer)
         let padding = container.lineFragmentPadding
-        let start = view.textContainerOrigin.x + padding
-        let (end, right) = (start + container.column - 2 * padding, start + container.size.width - 2 * padding)
+        var start: CGFloat { view.textContainerOrigin.x + padding }
+        var end: CGFloat { start + container.column - 2 * padding }
+        var right: CGFloat { start + container.size.width - 2 * padding }
+        let text = view.string as NSString
+        func code(_ first: String) -> CGFloat {
+            (view.textStorage!.attribute(.dewlineCode, at: editor.find(first), effectiveRange: nil) as? CodeWell)?.width ?? 0
+        }
+        func inside(_ code: String, _ well: NSRect) {
+            let range = text.range(of: code)
+            for at in stride(from: range.location, to: NSMaxRange(range), by: 7) where ![0x20, 0x0A].contains(text.character(at: at)) {
+                let glyph = editor.frame(NSRange(location: at, length: 1))
+                #expect(glyph.minX >= well.minX + CodeFences.padding - 0.5 && glyph.maxX <= well.maxX - CodeFences.padding + 0.5, "\(glyph) in the well \(well)")
+            }
+        }
         let broadWell = try editor.well("let x", "done")
-        try #require(broadWell.width > end - start && broadWell.width < right - start, "the well \(broadWell), the column \(start)...\(end), the room to \(right)")
-        #expect(abs(broadWell.minX - start) <= 0.5, "the well \(broadWell), the text edge \(start)")
+        try #require(code("let x") > end - start && code("let x") < right - start, "the code \(code("let x")) wide, the column \(start)...\(end), the room to \(right)")
+        #expect(abs(broadWell.minX - start) <= 0.5 && abs(broadWell.maxX - right) <= 0.5, "the well \(broadWell), the text edge \(start), the room to \(right)")
         #expect(abs(editor.frame("let x").minX - broadWell.minX - CodeFences.padding) <= 0.5, "the code at \(editor.frame("let x").minX) in the well \(broadWell)")
         #expect(abs(editor.frame("done").minY - editor.frame("let x").minY) < 1, "the line wraps in a well \(broadWell) wide enough for it")
         let widerWell = try editor.well("let z", "stop")
-        try #require(widerWell.width > right - start, "the well \(widerWell), the room to \(right)")
-        #expect(abs(widerWell.maxX - right) <= 0.5, "the well \(widerWell), the room to \(right)")
-        #expect(abs((start - widerWell.minX) - (widerWell.width - (right - start))) <= 0.5 && start - widerWell.minX <= container.bleed + 0.5, "the well \(widerWell), the text edge \(start), the bleed \(container.bleed)")
-        #expect(abs(editor.frame("stop").minY - editor.frame("let z").minY) < 1, "the line wraps in a well \(widerWell) wide enough for it")
+        try #require(code("let z") > right - start, "the code \(code("let z")) wide, the room to \(right)")
+        #expect(abs(widerWell.minX - start) <= 0.5 && abs(widerWell.maxX - right) <= 0.5, "the well \(widerWell), the text edge \(start), the room to \(right)")
+        #expect(editor.frame("stop").minY > editor.frame("let z").minY, "the line wraps inside the well \(widerWell)")
+        inside(wider, widerWell)
         let capped = try editor.well("let y", "end")
-        #expect(abs(capped.maxX - right) <= 0.5 && abs(start - capped.minX - container.bleed) <= 0.5, "the well \(capped), the text edge \(start), the room to \(right), the bleed \(container.bleed)")
-        let text = view.string as NSString
-        let longRange = text.range(of: long)
-        for at in stride(from: longRange.location, to: NSMaxRange(longRange), by: 7) where text.character(at: at) != 0x20 {
-            let glyph = editor.frame(NSRange(location: at, length: 1))
-            #expect(glyph.minX >= capped.minX + CodeFences.padding - 0.5 && glyph.maxX <= capped.maxX - CodeFences.padding + 0.5, "\(glyph) in the well \(capped)")
-        }
+        #expect(abs(capped.minX - start) <= 0.5 && abs(capped.maxX - right) <= 0.5, "the well \(capped), the text edge \(start), the room to \(right)")
+        inside(long, capped)
         #expect(editor.frame("end").minY > editor.frame("let y").minY)
         let narrow = try editor.well("short", "short")
         #expect(abs(narrow.minX - start) <= 0.5 && abs(narrow.maxX - end) <= 0.5, "the well \(narrow), the column \(start)...\(end)")
+        for width: CGFloat in [900, 1440] {
+            editor.window.setContentSize(NSSize(width: width, height: 640))
+            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            let well = try editor.well("pub fn", "now + wait")
+            print("At \(width): the Rust well from \(well.minX), \(well.width) wide, to \(well.maxX); the text edge \(start), the column's edge \(end), the room's \(right)")
+            try #require(code("pub fn") > end - start, "the code \(code("pub fn")) wide, the column \(start)...\(end)")
+            #expect(abs(well.minX - start) <= 0.5 && abs(well.maxX - right) <= 0.5, "at \(width), the well \(well), the text edge \(start), the room to \(right)")
+            inside(rust, well)
+        }
     }
 
     /// Item 8: a code line that wraps keeps its closing brace on the line of the word before it, breaking at a blank.

@@ -1,6 +1,6 @@
 import AppKit
 
-/// GFM task boxes drawn as checkboxes while the selection is outside their `[ ]`, which stays in the storage, clear.
+/// GFM task boxes drawn as checkboxes while the selection is off their `- [ ]`, which stays in the storage, clear.
 /// A click on a box toggles the literal character between space and `x`.
 @MainActor
 final class TaskBoxes {
@@ -26,50 +26,46 @@ final class TaskBoxes {
         var now: Set<NSRange> = []
         for range in selection {
             for block in map.blocks(touching: range) {
-                for box in Self.boxes(block) where Self.touches(box.range, selection) { now.insert(box.range) }
+                for (box, run) in Self.boxes(block) where Self.touches(run, selection) { now.insert(box.range) }
             }
         }
         return Array(now.symmetricDifference(revealed))
     }
 
-    /// Styles the boxes in `styled`, a copy of the storage from `offset` on, for a selection in its coordinates.
+    /// Styles the boxes in `styled`, a copy of the storage from `offset` on, for a selection in its coordinates. A box's
+    /// run, from its item's marker to its label, keeps its body font and its room, clear under the box or in the syntax
+    /// color with the selection on it, so `ListLayout`'s geometry holds in both; a checked label is `ink2`.
     func style(_ styled: NSMutableAttributedString, at offset: Int, selection: [NSRange]) {
         let whole = NSRange(location: offset, length: styled.length)
         revealed = revealed.filter { !NSLocationInRange($0.location, whole) }
         let store = ThemeStore.shared
         let text = styled.mutableString
         for block in map.blocks(in: whole) {
-            for box in Self.boxes(block) {
+            for (box, run) in Self.boxes(block) {
                 let local = box.shifted(by: -offset)
-                guard local.range.location >= 0, NSMaxRange(local.range) <= styled.length, case .taskBox(let checked) = box.kind else { continue }
-                if Self.touches(local.range, selection) {
-                    revealed.insert(box.range)
-                    for marker in local.markers { styled.addAttribute(.foregroundColor, value: store.color(.syntax), range: marker) }
-                    continue
-                }
-                styled.addAttribute(.foregroundColor, value: NSColor.clear, range: local.range)
-                // Fixed-width, so `[ ]` and `[x]` take the same room and the box and label line up across items.
-                let size = (styled.attribute(.font, at: local.range.location, effectiveRange: nil) as? NSFont)?.pointSize ?? CGFloat(store.bodySize)
-                styled.addAttribute(.font, value: store.codeFont(size: size), range: local.range)
+                let run = NSRange(location: run.location - offset, length: run.length)
+                guard run.location >= 0, NSMaxRange(local.range) <= styled.length, case .taskBox(let checked) = box.kind else { continue }
                 let paragraph = text.paragraphRange(for: local.range)
-                // The box stands for the item, so its bullet hides with the brackets.
-                if let bullet = Self.bullet(before: local.range.location, from: paragraph.location, in: text) {
-                    styled.addAttributes([.font: MarkdownStyler.hiddenFont, .foregroundColor: NSColor.clear], range: bullet)
-                }
                 var end = NSMaxRange(paragraph)
                 while end > NSMaxRange(local.range), [0x0A, 0x0D].contains(text.character(at: end - 1)) { end -= 1 }
-                let label = text.substring(with: NSRange(location: NSMaxRange(local.range), length: end - NSMaxRange(local.range)))
-                // Wrapped lines start under the label, as a bullet's do.
                 var start = NSMaxRange(local.range)
-                while start < end, text.character(at: start) == 0x20 { start += 1 }
-                if let style = styled.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle {
-                    let hung = style.mutableCopy() as! NSMutableParagraphStyle
-                    hung.headIndent = style.firstLineHeadIndent
-                        + styled.attributedSubstring(from: NSRange(location: paragraph.location, length: start - paragraph.location)).size().width
-                    styled.addAttribute(.paragraphStyle, value: hung, range: paragraph)
+                while start < end, [0x20, 0x09].contains(text.character(at: start)) { start += 1 }
+                let label = NSRange(location: start, length: end - start)
+                if checked {
+                    let ink = store.color(.ink)
+                    styled.enumerateAttribute(.foregroundColor, in: label) { value, part, _ in
+                        if value as? NSColor == ink { styled.addAttribute(.foregroundColor, value: store.color(.ink2), range: part) }
+                    }
                 }
+                if Self.touches(run, selection) {
+                    revealed.insert(box.range)
+                    let bullet = NSRange(location: run.location, length: local.range.location - run.location)
+                    for marker in [bullet] + local.markers { styled.addAttribute(.foregroundColor, value: store.color(.syntax), range: marker) }
+                    continue
+                }
+                styled.addAttribute(.foregroundColor, value: NSColor.clear, range: NSRange(location: run.location, length: start - run.location))
                 let mark = TaskMark(
-                    at: local.range.location - paragraph.location, checked: checked, label: label.trimmingCharacters(in: .whitespaces),
+                    at: local.range.location - paragraph.location, checked: checked, label: text.substring(with: label).trimmingCharacters(in: .whitespaces),
                     stroke: store.color(.ink3), check: store.color(.signal)
                 )
                 styled.addAttribute(.dewlineBlock, value: BlockLine(.task(mark)), range: paragraph)
@@ -77,24 +73,18 @@ final class TaskBoxes {
         }
     }
 
-    /// A block's task boxes, in the document.
-    private static func boxes(_ block: BlockMap.Block) -> [SyntaxSpan] {
-        block.spans.filter { if case .taskBox = $0.kind { true } else { false } }.map { $0.shifted(by: block.range.location) }
+    /// A block's task boxes, each with the run from its item's marker to its end, in the document.
+    private static func boxes(_ block: BlockMap.Block) -> [(box: SyntaxSpan, run: NSRange)] {
+        block.spans.compactMap { span in
+            guard case .taskBox = span.kind else { return nil }
+            let item = block.spans.first { $0.kind == .item && $0.content.location == span.range.location }
+            let start = item?.range.location ?? span.range.location
+            return (span.shifted(by: block.range.location), NSRange(location: block.range.location + start, length: NSMaxRange(span.range) - start))
+        }
     }
 
     private static func touches(_ range: NSRange, _ selection: [NSRange]) -> Bool {
         selection.contains { $0.location <= NSMaxRange(range) && NSMaxRange($0) >= range.location }
-    }
-
-    /// The `-`, `*` or `+` and the blanks after it before the box at `box`, when only indentation comes before them
-    /// on the line that starts at `start`.
-    private static func bullet(before box: Int, from start: Int, in text: NSString) -> NSRange? {
-        var marker = box
-        while marker > start, [0x20, 0x09].contains(text.character(at: marker - 1)) { marker -= 1 }
-        guard marker > start, marker < box, [0x2D, 0x2A, 0x2B].contains(text.character(at: marker - 1)) else { return nil }
-        marker -= 1
-        let indent = text.substring(with: NSRange(location: start, length: marker - start))
-        return indent.allSatisfy { $0 == " " || $0 == "\t" } ? NSRange(location: marker, length: box - marker) : nil
     }
 }
 

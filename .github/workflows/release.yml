@@ -106,11 +106,11 @@ jobs:
           echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.99.1
           targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-cyclonedx@0.5.9
       - name: Build the universal app
@@ -499,7 +499,7 @@ jobs:
             if [[ -z ${!name} ]]; then echo "::error::The updates environment has no $name (docs/release.md)"; missing=1; fi
           done
           exit "$missing"
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: token
         with:
           app-id: ${{ secrets.FEED_APP_ID }}
@@ -558,7 +558,7 @@ jobs:
           [[ -n $CLOUDFLARE_API_TOKEN ]] || { echo "::error::The site environment needs a CLOUDFLARE_API_TOKEN secret (docs/release.md)"; exit 1; }
       - name: Name the released version on the site
         run: scripts/stamp-site-version.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
           package-manager-cache: false
@@ -609,7 +609,7 @@ jobs:
           print(max(stable, key=lambda i: int(i.findtext(ns + "version"))).findtext(ns + "shortVersionString"))')
           if [[ $newest != "$VERSION" ]]; then echo "::notice::$newest supersedes $VERSION"; echo "bump=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo "bump=true" >> "$GITHUB_OUTPUT"
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         if: steps.still.outputs.bump == 'true'
         id: token
         with:
